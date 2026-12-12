@@ -3,8 +3,7 @@
 //! Mods get the tall layout with 500x100 artwork; everything else uses the
 //! compact one, matching `ModificationTemplate` and `AddonsTemplate`.
 
-use egui::text::{LayoutJob, TextFormat};
-use egui::{Align, Color32, FontId, Layout, RichText, Sense, Ui, Vec2};
+use egui::{Align, Layout, RichText, Sense, Ui, Vec2};
 
 use crate::app::DownloadState;
 use crate::config;
@@ -304,9 +303,11 @@ fn header(
     let palette = ctx.palette;
     let mut action = None;
 
-    let detail = detail_text(
+    // A game engine package gets a tag, so it stands apart from the mods
+    // around it.
+    let detail = theme::tagged_text(
         &latest_version_label(modification, ctx.engine_package.is_some()),
-        ctx.engine_package.is_some(),
+        ctx.engine_package.is_some().then(|| i18n::tr("GameEngineTag")).as_deref(),
         detail_size,
         if ctx.selected { palette.default_text } else { palette.inactive_border },
         palette,
@@ -352,28 +353,6 @@ fn latest_version_label(modification: &GameModification, engine_package: bool) -
         label.push_str(&i18n::tr(if engine_package { "UserAdded" } else { "UserAddedMod" }));
     }
     label
-}
-
-/// The card's version line. A game engine package gets a tag after it, so it
-/// stands apart from the mods around it.
-fn detail_text(label: &str, engine_package: bool, size: f32, color: Color32, palette: &Palette) -> LayoutJob {
-    let mut job = LayoutJob::default();
-    job.append(label, 0.0, TextFormat { font_id: FontId::proportional(size), color, ..Default::default() });
-    if engine_package {
-        // No-break spaces pad the tag inside its background.
-        job.append(
-            &format!("\u{a0}{}\u{a0}", i18n::tr("GameEngineTag")),
-            size * 0.6,
-            TextFormat {
-                font_id: FontId::proportional(size * 0.85),
-                color: palette.dark_background,
-                background: palette.active,
-                valign: Align::Center,
-                ..Default::default()
-            },
-        );
-    }
-    job
 }
 
 const VERSION_PICKER_WIDTH: f32 = 190.0;

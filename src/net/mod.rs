@@ -22,14 +22,6 @@ pub static CLIENT: Lazy<reqwest::Client> = Lazy::new(|| {
         .expect("HTTP client")
 });
 
-/// Can we reach the repository index? Decides the launcher's offline mode.
-pub async fn check_connection(url: &str) -> bool {
-    match CLIENT.get(url).timeout(Duration::from_secs(20)).send().await {
-        Ok(resp) => resp.error_for_status().is_ok(),
-        Err(_) => false,
-    }
-}
-
 /// Download `url` into `path` unless it is already there. Used for mod logos;
 /// failures are not worth surfacing.
 pub async fn download_file_if_missing(

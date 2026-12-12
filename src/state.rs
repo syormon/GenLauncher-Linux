@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use crate::config::{self, Game};
-use crate::model::repos::{ModAddonsAndPatchesRawData, ReposModsData, VulkanData};
+use crate::model::repos::{ReposModsData, VulkanData};
 use crate::model::{GameModification, LauncherData, ModVersion, ModificationType, ReposVersion};
 use crate::util::fs as gfs;
 
@@ -25,9 +25,6 @@ pub struct Repos {
 }
 
 impl Repos {
-    pub fn raw_data_for(&self, mod_name: &str) -> Option<&ModAddonsAndPatchesRawData> {
-        self.index.mod_datas.iter().find(|m| m.mod_name.eq_ignore_ascii_case(mod_name))
-    }
 
     pub fn mark_details_loaded(&mut self, mod_name: &str) -> bool {
         self.loaded_details.insert(mod_name.to_ascii_lowercase())

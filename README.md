@@ -55,6 +55,8 @@ With it off, `d3d8.dll` is moved aside for the run.
 
 - If the game is running, GenLauncher will refuse to close by design to prevent any race condition from the lock file.
 
+- Some VPNs stall connections to the mod repository, which keeps the launcher on its start-up screen. After a few seconds it offers **Continue offline**: mods already installed still launch, but nothing can be downloaded or updated until the launcher can reach GitHub.
+
 ## Releases
 
 > bumping `version` in `Cargo.toml` triggers the `release.yml` CI

@@ -1,7 +1,8 @@
 //! Maps the launcher's palette onto egui's style, and provides the handful of
 //! custom widgets the WPF build styled by hand.
 
-use egui::{Color32, CornerRadius, Stroke, Ui, Vec2};
+use egui::text::{LayoutJob, TextFormat};
+use egui::{Align, Color32, CornerRadius, FontId, Stroke, Ui, Vec2};
 
 use crate::model::colors::Palette;
 
@@ -249,6 +250,28 @@ pub fn heading(ui: &mut Ui, palette: &Palette, text: &str) {
     ui.add_space(4.0);
     ui.label(egui::RichText::new(text).size(16.0).strong().color(palette.active));
     ui.add_space(2.0);
+}
+
+/// `label`, followed by `tag` in a small filled box when there is one: the
+/// GAME ENGINE mark on a card, the OFFLINE mark beside the version.
+pub fn tagged_text(label: &str, tag: Option<&str>, size: f32, color: Color32, palette: &Palette) -> LayoutJob {
+    let mut job = LayoutJob::default();
+    job.append(label, 0.0, TextFormat { font_id: FontId::proportional(size), color, ..Default::default() });
+    if let Some(tag) = tag {
+        // No-break spaces pad the tag inside its background.
+        job.append(
+            &format!("\u{a0}{tag}\u{a0}"),
+            size * 0.6,
+            TextFormat {
+                font_id: FontId::proportional(size * 0.85),
+                color: palette.dark_background,
+                background: palette.active,
+                valign: Align::Center,
+                ..Default::default()
+            },
+        );
+    }
+    job
 }
 
 #[cfg(test)]

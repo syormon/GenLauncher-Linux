@@ -8,7 +8,8 @@ use super::CLIENT;
 use crate::model::repos::{ReposModsData, VulkanData};
 use crate::model::ReposVersion;
 
-const MANIFEST_TIMEOUT: Duration = Duration::from_secs(60);
+/// Manifests are a few kilobytes: one that takes longer than this is stuck.
+const MANIFEST_TIMEOUT: Duration = Duration::from_secs(20);
 
 async fn fetch_yaml<T: serde::de::DeserializeOwned>(url: &str) -> Result<T> {
     let text = CLIENT
@@ -42,10 +43,21 @@ pub async fn fetch_vulkan_data(url: &str) -> Result<VulkanData> {
 
 /// Fetch many manifests, skipping the ones that fail — a single broken mod
 /// manifest must never stop the launcher from starting.
+/// Several are fetched at once, and the result keeps the order of `urls`.
 pub async fn fetch_modifications(urls: &[String]) -> Vec<ReposVersion> {
+    use futures_util::StreamExt;
+
+    // Owned URLs: a future borrowing them could not be sent across threads.
+    let mut fetches = futures_util::stream::iter(urls.to_vec())
+        .map(|url| async move {
+            let result = fetch_modification(&url).await;
+            (url, result)
+        })
+        .buffered(PARALLEL_FETCHES);
+
     let mut result = Vec::with_capacity(urls.len());
-    for url in urls {
-        match fetch_modification(url).await {
+    while let Some((url, fetched)) = fetches.next().await {
+        match fetched {
             Ok(m) if !m.name.is_empty() => result.push(m),
             Ok(_) => log::warn!("manifest at {url} has no name; skipped"),
             Err(e) => log::warn!("skipping manifest {url}: {e:#}"),
@@ -53,6 +65,8 @@ pub async fn fetch_modifications(urls: &[String]) -> Vec<ReposVersion> {
     }
     result
 }
+/// How many manifests are fetched at once.
+pub const PARALLEL_FETCHES: usize = 8;
 
 #[cfg(test)]
 mod tests {

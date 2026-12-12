@@ -670,11 +670,18 @@ fn side_panel(app: &mut GenLauncherApp, ui: &mut egui::Ui) {
     ui.separator();
     ui.add_space(8.0);
 
-    ui.label(
-        RichText::new(format!("{}{}", i18n::tr("CurrentVersion"), config::VERSION)).size(14.0),
-    );
+    // Tagged when the user chose to start offline, so it stays in view that
+    // nothing is being downloaded or updated.
+    let offline = app.offline_by_choice();
+    ui.label(theme::tagged_text(
+        &format!("{}{}", i18n::tr("CurrentVersion"), config::VERSION),
+        offline.then(|| i18n::tr("OfflineTag")).as_deref(),
+        14.0,
+        ui.visuals().text_color(),
+        &app.palette,
+    ));
 
-    if !app.store.connected {
+    if !app.store.connected && !offline {
         ui.label(RichText::new(i18n::tr("NoConnection")).size(14.0));
     }
 

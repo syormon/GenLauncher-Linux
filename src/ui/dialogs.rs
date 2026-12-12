@@ -296,6 +296,17 @@ pub fn show_splash(ui: &mut egui::Ui, app: &GenLauncherApp, status: &str) {
                 ui.label(RichText::new(status).size(14.0));
                 ui.add_space(16.0);
                 ui.add(egui::Spinner::new().size(28.0).color(app.palette.active));
+
+                // A network that stalls (some VPNs do) must not keep the
+                // launcher from opening.
+                if app.offer_offline_start() {
+                    ui.add_space(24.0);
+                    ui.label(RichText::new(i18n::tr("SlowStart")).size(13.0).weak());
+                    ui.add_space(8.0);
+                    if ui.button(i18n::tr("ContinueOffline")).clicked() {
+                        app.start_offline();
+                    }
+                }
             });
         });
 

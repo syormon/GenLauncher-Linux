@@ -4,13 +4,14 @@
 //! `Task.Run` lives here. The UI never blocks: it drains [`Bg`] messages once
 //! per frame and updates its own state.
 
+use futures_util::StreamExt;
 use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 
 use crate::config::{self, Game, SessionInfo};
 use crate::game::mod_archive::InstallReport;
 use crate::game::{self, launcher, stock_files};
-use crate::model::repos::VulkanData;
+use crate::model::repos::{ReposModsData, VulkanData};
 use crate::model::{ModVersion, ModificationType, ReposVersion, ProtonSettings};
 use crate::net::download::{Cancel, DownloadEvent, DownloadResult, ModKey};
 use crate::net::{self, download, manifests};
@@ -23,6 +24,8 @@ pub enum Bg {
     InitStatus(String),
     /// Start-up finished; the store is ready to use.
     InitDone(Box<Store>),
+    /// A mod's logo was downloaded to this path.
+    ImageReady(PathBuf),
     /// Progress or completion of a modification download.
     Download(DownloadEvent),
     /// Patch/addon/executable manifests for one mod arrived.
@@ -61,7 +64,7 @@ pub enum Bg {
 // ---------------------------------------------------------------------------
 
 /// Everything `InitWindow.PrepareLauncher` did, off the UI thread.
-pub async fn initialize(game: Game, tx: Sender<Bg>) {
+pub async fn initialize(game: Game, tx: Sender<Bg>, skip_network: std::sync::Arc<tokio::sync::Notify>) {
     let status = |text: &str| {
         let _ = tx.send(Bg::InitStatus(text.to_owned()));
     };
@@ -93,75 +96,21 @@ pub async fn initialize(game: Game, tx: Sender<Bg>) {
     };
 
     // -- network -----------------------------------------------------------
-    let repos_url = game.repos_url();
-    let connected = net::check_connection(repos_url).await;
-    store.connected = connected;
-
-    if connected {
-        status("Reading repository index...");
-        match manifests::fetch_repos_index(repos_url).await {
-            Ok(index) => {
-                store.repos.mod_names = index.mod_datas.iter().map(|m| m.mod_name.clone()).collect();
-
-                if !index.vulkan_repos_data.is_empty() {
-                    store.repos.vulkan = load_vulkan(&index.vulkan_repos_data).await;
-                }
-
-                // Only mods the user already has are refreshed at start-up.
-                let installed: Vec<String> = store
-                    .data
-                    .modifications
-                    .iter()
-                    .map(|m| m.name().to_ascii_lowercase())
-                    .collect();
-
-                for entry in &index.mod_datas {
-                    if !installed.contains(&entry.mod_name.to_ascii_lowercase()) {
-                        continue;
-                    }
-                    status(&format!("Updating {}...", entry.mod_name));
-                    match manifests::fetch_modification(&entry.mod_link).await {
-                        Ok(version) => {
-                            download_images(&version).await;
-                            store.add_repos_version(version);
-                        }
-                        Err(e) => log::warn!("skipping {}: {e:#}", entry.mod_name),
-                    }
-                }
-
-                // Executables that are not tied to a mod are always offered.
-                for entry in index.executables.iter().filter(|e| e.dependency_name.is_empty()) {
-                    match manifests::fetch_modification(&entry.mod_link).await {
-                        Ok(mut version) => {
-                            version.modification_type = ModificationType::Executable;
-                            if version.dependence_name.is_empty() {
-                                version.dependence_name = config::ORIGINAL_GAME_ALIAS.to_owned();
-                            }
-                            store.add_repos_version(version);
-                        }
-                        Err(e) => log::warn!("skipping executable {}: {e:#}", entry.mod_name),
-                    }
-                }
-
-                store.repos.index = index;
-            }
-            Err(e) => {
-                log::warn!("cannot read the repository index: {e:#}");
-                store.connected = false;
-            }
+    // Only mods the user already has are refreshed at start-up. The user can
+    // stop waiting for the network (a VPN that stalls connections can hold
+    // every request to its timeout), and the launcher then starts offline.
+    let installed: Vec<String> =
+        store.data.modifications.iter().map(|m| m.name().to_ascii_lowercase()).collect();
+    let selected = store.selected_mod_name();
+    let fetched =
+        fetch_unless_skipped(game.repos_url(), &installed, selected.as_deref(), &status, &skip_network).await;
+    let logos = match fetched {
+        Some(fetched) => apply_startup_data(&mut store, fetched),
+        None => {
+            store.connected = false;
+            Vec::new()
         }
-    }
-
-    if store.connected {
-        if let Some(selected) = store.selected_mod_name() {
-            status(&format!("Loading add-ons for {selected}..."));
-            let extras = fetch_mod_details(&store, &selected).await;
-            store.repos.mark_details_loaded(&selected);
-            for version in extras {
-                store.add_repos_version(version);
-            }
-        }
-    }
+    };
 
     // Registering repository versions can resurrect folders that no longer
     // exist, so reconcile with disk once more.
@@ -177,6 +126,156 @@ pub async fn initialize(game: Game, tx: Sender<Bg>) {
     }
 
     let _ = tx.send(Bg::InitDone(Box::new(store)));
+
+    // Logos are only artwork: they arrive after the window is up, each one
+    // shown as it lands.
+    download_logos(logos, &tx).await;
+}
+
+/// What start-up reads from the repository, before any of it touches the store.
+struct StartupData {
+    index: ReposModsData,
+    vulkan: Option<VulkanData>,
+    /// Manifests of the installed mods, then of the executables not tied to a mod.
+    versions: Vec<ReposVersion>,
+    /// The selected mod's patches, add-ons and executables.
+    details: Option<(String, Vec<ReposVersion>)>,
+}
+
+/// [`fetch_startup_data`], unless `skip` is notified first: then `None`, as
+/// for no network at all.
+async fn fetch_unless_skipped(
+    repos_url: &str,
+    installed: &[String],
+    selected: Option<&str>,
+    status: &impl Fn(&str),
+    skip: &tokio::sync::Notify,
+) -> Option<StartupData> {
+    tokio::select! {
+        fetched = fetch_startup_data(repos_url, installed, selected, status) => fetched,
+        () = skip.notified() => {
+            log::info!("start-up stopped waiting for the network");
+            None
+        }
+    }
+}
+/// The repository index and the manifests start-up needs, fetched in
+/// parallel. `None` when the index cannot be read: the launcher is offline.
+async fn fetch_startup_data(
+    repos_url: &str,
+    installed: &[String],
+    selected: Option<&str>,
+    status: &impl Fn(&str),
+) -> Option<StartupData> {
+    status("Reading repository index...");
+    let index = match manifests::fetch_repos_index(repos_url).await {
+        Ok(index) => index,
+        Err(e) => {
+            log::warn!("cannot read the repository index: {e:#}");
+            return None;
+        }
+    };
+
+    let mods = index.mod_datas.iter().filter(|m| installed.contains(&m.mod_name.to_ascii_lowercase()));
+    // Executables that are not tied to a mod are always offered.
+    let executables = index.executables.iter().filter(|e| e.dependency_name.is_empty());
+    let links: Vec<(String, bool)> = mods
+        .map(|m| (m.mod_link.clone(), false))
+        .chain(executables.map(|e| (e.mod_link.clone(), true)))
+        .collect();
+
+    let total = links.len();
+    let manifests = async {
+        let mut versions = Vec::with_capacity(total);
+        let mut done = 0;
+        let mut fetches = futures_util::stream::iter(links)
+            .map(|(link, executable)| async move {
+                let result = manifests::fetch_modification(&link).await;
+                (result, link, executable)
+            })
+            .buffered(manifests::PARALLEL_FETCHES);
+        while let Some((result, link, executable)) = fetches.next().await {
+            done += 1;
+            status(&format!("Updating mods ({done}/{total})..."));
+            match result {
+                Ok(mut version) => {
+                    if executable {
+                        version.modification_type = ModificationType::Executable;
+                        if version.dependence_name.is_empty() {
+                            version.dependence_name = config::ORIGINAL_GAME_ALIAS.to_owned();
+                        }
+                    }
+                    versions.push(version);
+                }
+                Err(e) => log::warn!("skipping {link}: {e:#}"),
+            }
+        }
+        versions
+    };
+
+    let snapshot = StoreSnapshot { index };
+    let vulkan = async {
+        let url = &snapshot.index.vulkan_repos_data;
+        if url.is_empty() { None } else { manifests::fetch_vulkan_data(url).await.ok() }
+    };
+    let details = async {
+        let name = selected?;
+        Some((name.to_owned(), snapshot.fetch_details(name).await))
+    };
+
+    let (versions, vulkan, details) = futures_util::join!(manifests, vulkan, details);
+    Some(StartupData { index: snapshot.index, vulkan, versions, details })
+}
+
+/// Put what start-up fetched into the store. Returns the logos to download.
+fn apply_startup_data(store: &mut Store, data: StartupData) -> Vec<(String, PathBuf)> {
+    store.connected = true;
+    store.repos.mod_names = data.index.mod_datas.iter().map(|m| m.mod_name.clone()).collect();
+    store.repos.vulkan = data.vulkan;
+
+    let logos = data
+        .versions
+        .iter()
+        .filter(|v| v.modification_type != ModificationType::Executable)
+        .filter(|v| !v.ui_image_source_link.is_empty())
+        .map(|v| (v.ui_image_source_link.clone(), config::mod_image_path(&v.name, &v.version)))
+        .filter(|(_, path)| !path.exists())
+        .collect();
+
+    for version in data.versions {
+        store.add_repos_version(version);
+    }
+    store.repos.index = data.index;
+
+    if let Some((selected, extras)) = data.details {
+        store.repos.mark_details_loaded(&selected);
+        for version in extras {
+            store.add_repos_version(version);
+        }
+    }
+    logos
+}
+
+/// Download logos in parallel, telling the UI about each one that lands so
+/// it replaces the placeholder.
+async fn download_logos(logos: Vec<(String, PathBuf)>, tx: &Sender<Bg>) {
+    let mut downloads = futures_util::stream::iter(logos)
+        .map(|(url, path)| async move {
+            let (dir, name) = (path.parent()?.to_path_buf(), gfs::file_name_of(&path));
+            match net::download_file_if_missing(&url, &dir, &name).await {
+                Ok(()) => Some(path),
+                Err(e) => {
+                    log::debug!("no logo from {url}: {e:#}");
+                    None
+                }
+            }
+        })
+        .buffer_unordered(manifests::PARALLEL_FETCHES);
+    while let Some(result) = downloads.next().await {
+        if let Some(path) = result {
+            let _ = tx.send(Bg::ImageReady(path));
+        }
+    }
 }
 
 fn prepare_local_folders() {
@@ -294,10 +393,6 @@ pub fn session_info(game: Game, connected: bool) -> SessionInfo {
     SessionInfo { connected, game_mode: game, game_files: stock_files::for_game(game) }
 }
 
-async fn load_vulkan(url: &str) -> Option<VulkanData> {
-    manifests::fetch_vulkan_data(url).await.ok()
-}
-
 /// Download a mod's logo and custom background, once each.
 async fn download_images(version: &ReposVersion) {
     let folder = config::game_path(config::LAUNCHER_FOLDER)
@@ -312,45 +407,6 @@ async fn download_images(version: &ReposVersion) {
         )
         .await;
     }
-}
-
-/// Patch, addon and executable manifests for one mod.
-async fn fetch_mod_details(store: &Store, mod_name: &str) -> Vec<ReposVersion> {
-    let Some(raw) = store.repos.raw_data_for(mod_name) else { return Vec::new() };
-
-    let mut versions = Vec::new();
-
-    for (urls, kind) in [
-        (raw.mod_patches.clone(), ModificationType::Patch),
-        (raw.mod_addons.clone(), ModificationType::Addon),
-    ] {
-        for mut version in manifests::fetch_modifications(&urls).await {
-            version.modification_type = kind;
-            if version.dependence_name.is_empty() {
-                version.dependence_name = mod_name.to_owned();
-            }
-            versions.push(version);
-        }
-    }
-
-    let exe_links: Vec<String> = store
-        .repos
-        .index
-        .executables
-        .iter()
-        .filter(|e| e.dependency_name.eq_ignore_ascii_case(mod_name))
-        .map(|e| e.mod_link.clone())
-        .collect();
-
-    for mut version in manifests::fetch_modifications(&exe_links).await {
-        version.modification_type = ModificationType::Executable;
-        if version.dependence_name.is_empty() {
-            version.dependence_name = mod_name.to_owned();
-        }
-        versions.push(version);
-    }
-
-    versions
 }
 
 /// Load patches/addons/executables for `mod_name` in the background.
@@ -1036,6 +1092,97 @@ fn install_files(
         report.engine = game::engine_package::mark(target, known)?;
     }
     Ok(report)
+}
+
+#[cfg(test)]
+mod startup_tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// A repository on localhost. `/index.yaml` lists mods `m0`..`m{mods-1}`
+    /// and one executable; every other path is that manifest, sent after
+    /// `delay`. With `stall`, connections are accepted and never answered,
+    /// as a network that swallows traffic does.
+    async fn repository(mods: usize, delay: Duration, stall: bool) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let index = {
+            let mut yaml = String::from("modDatas:\n");
+            for n in 0..mods {
+                yaml += &format!("- ModName: m{n}\n  ModLink: {base}/m{n}.yaml\n");
+            }
+            yaml += &format!("executables:\n- ModName: exe\n  ModLink: {base}/exe.yaml\n  DependencyName: ''\n");
+            yaml
+        };
+
+        tokio::spawn(async move {
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let index = index.clone();
+                tokio::spawn(async move {
+                    let mut request = [0u8; 2048];
+                    let length = socket.read(&mut request).await.unwrap_or(0);
+                    if stall {
+                        tokio::time::sleep(Duration::from_secs(600)).await;
+                        return;
+                    }
+                    let request = String::from_utf8_lossy(&request[..length]);
+                    let path = request.split_whitespace().nth(1).unwrap_or("/").to_owned();
+                    let body = match path.trim_start_matches('/').strip_suffix(".yaml") {
+                        Some("index") => index,
+                        Some(name) => {
+                            tokio::time::sleep(delay).await;
+                            format!("Name: {name}\nVersion: '1'\n")
+                        }
+                        None => String::new(),
+                    };
+                    let reply = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = socket.write_all(reply.as_bytes()).await;
+                });
+            }
+        });
+        format!("{base}/index.yaml")
+    }
+
+    #[tokio::test]
+    async fn start_up_fetches_manifests_at_once_and_keeps_their_order() {
+        let delay = Duration::from_millis(400);
+        let url = repository(8, delay, false).await;
+        let installed: Vec<String> = (0..8).map(|n| format!("m{n}")).collect();
+
+        let started = Instant::now();
+        let data = fetch_startup_data(&url, &installed, None, &|_: &str| {}).await.expect("online");
+        let took = started.elapsed();
+
+        // One after another, the nine manifests would take 3.6 s.
+        assert!(took < delay * 4, "took {took:?}");
+        let names: Vec<&str> = data.versions.iter().map(|v| v.name.as_str()).collect();
+        assert_eq!(names, ["m0", "m1", "m2", "m3", "m4", "m5", "m6", "m7", "exe"]);
+        let exe = data.versions.last().unwrap();
+        assert_eq!(exe.modification_type, ModificationType::Executable);
+        assert_eq!(exe.dependence_name, config::ORIGINAL_GAME_ALIAS);
+    }
+
+    #[tokio::test]
+    async fn start_up_stops_waiting_for_a_network_that_never_answers() {
+        let url = repository(1, Duration::ZERO, true).await;
+        let skip = std::sync::Arc::new(tokio::sync::Notify::new());
+        let user = skip.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            user.notify_one();
+        });
+
+        let started = Instant::now();
+        let fetched = fetch_unless_skipped(&url, &[], None, &|_: &str| {}, &skip).await;
+
+        assert!(fetched.is_none(), "skipping means starting offline");
+        assert!(started.elapsed() < Duration::from_secs(5), "took {:?}", started.elapsed());
+    }
 }
 
 #[cfg(test)]

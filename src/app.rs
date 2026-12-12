@@ -131,6 +131,10 @@ pub struct SideBarDownload {
     pub message: String,
 }
 
+/// How long start-up waits for the network before the splash offers to start
+/// offline.
+const OFFER_OFFLINE_AFTER: std::time::Duration = std::time::Duration::from_secs(5);
+
 pub enum Phase {
     Initializing { status: String },
     Ready,
@@ -142,6 +146,12 @@ pub struct GenLauncherApp {
     rx: Receiver<Bg>,
 
     pub phase: Phase,
+    /// When the launcher started, so the splash can offer to stop waiting.
+    started: std::time::Instant,
+    /// Tells start-up to stop waiting for the network and start offline.
+    skip_network: std::sync::Arc<tokio::sync::Notify>,
+    /// The user clicked "Continue offline" on the splash.
+    chose_offline: std::cell::Cell<bool>,
     pub store: Store,
     pub session: SessionInfo,
     pub palette: Palette,
@@ -215,8 +225,10 @@ impl GenLauncherApp {
 
         let init_tx = tx.clone();
         let ctx = cc.egui_ctx.clone();
+        let skip_network = std::sync::Arc::new(tokio::sync::Notify::new());
+        let skip = skip_network.clone();
         runtime.spawn(async move {
-            tasks::initialize(game, init_tx).await;
+            tasks::initialize(game, init_tx, skip).await;
             ctx.request_repaint();
         });
 
@@ -227,6 +239,9 @@ impl GenLauncherApp {
             tx,
             rx,
             phase: Phase::Initializing { status: i18n::tr("Preparing") },
+            started: std::time::Instant::now(),
+            skip_network,
+            chose_offline: Default::default(),
             store: Store::new(game),
             session: tasks::session_info(game, false),
             palette,
@@ -255,6 +270,24 @@ impl GenLauncherApp {
 
     pub fn runtime(&self) -> &tokio::runtime::Runtime {
         &self.runtime
+    }
+
+    /// Has start-up taken long enough that the splash should offer to go on
+    /// without the network?
+    pub fn offer_offline_start(&self) -> bool {
+        self.started.elapsed() >= OFFER_OFFLINE_AFTER
+    }
+
+    /// Stop waiting for the network: start-up goes on offline.
+    pub fn start_offline(&self) {
+        self.chose_offline.set(true);
+        self.skip_network.notify_one();
+    }
+
+    /// Running offline because the user chose to on the splash. Not when
+    /// start-up finished online just as they clicked.
+    pub fn offline_by_choice(&self) -> bool {
+        self.chose_offline.get() && !self.store.connected
     }
 
     // -- dialogs ----------------------------------------------------------
@@ -439,6 +472,8 @@ impl GenLauncherApp {
                 self.on_ready(ctx);
             }
 
+            Bg::ImageReady(path) => self.images.invalidate(&path),
+
             Bg::Download(event) => self.handle_download_event(event),
 
             Bg::ModDetails { mod_name, versions } => {
@@ -587,7 +622,8 @@ impl GenLauncherApp {
         self.update_launch_count();
         self.refresh_theme(ctx);
 
-        if !self.store.connected {
+        // Someone who chose to go offline needs no telling they are.
+        if !self.store.connected && !self.offline_by_choice() {
             self.show_dialog(Dialog::info(
                 i18n::tr("NoConnection"),
                 i18n::tr("CannotConnect"),
