@@ -276,6 +276,13 @@ pub fn stays_inside(name: &str) -> bool {
         && name.split(['/', '\\']).all(|part| part != ".." && !part.contains(':'))
 }
 
+/// Can `name`, from an untrusted source, be the name of a single folder? One
+/// of only dots and spaces cannot: it means the folder it is in or the one
+/// above, and Windows drops both from the end of a name.
+pub fn is_folder_name(name: &str) -> bool {
+    !name.contains(['/', '\\', ':']) && !name.trim_matches(['.', ' ']).is_empty()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

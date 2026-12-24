@@ -47,3 +47,21 @@ pub async fn download_file_if_missing(
     tokio::fs::write(&target, &bytes).await?;
     Ok(())
 }
+
+/// Answers every request with `body`, on a port of its own for as long as the
+/// tests run. Returns its `host:port`.
+#[cfg(test)]
+fn serve(body: String) -> String {
+    use std::io::{Read, Write};
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let host = listener.local_addr().unwrap().to_string();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let _ = stream.read(&mut [0u8; 8192]);
+            let length = body.len();
+            let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}");
+        }
+    });
+    host
+}

@@ -316,25 +316,14 @@ mod tests {
     /// `key` as its only file. The server is given as `host:port`, as in the
     /// manifests, so https is there to fall back to.
     async fn list_a_mod_holding(key: &str) -> Result<Vec<RemoteFileInfo>> {
-        use std::io::{Read, Write};
-
         let body = format!(
             "<ListBucketResult><IsTruncated>false</IsTruncated>\
              <Contents><Key>{key}</Key><ETag>\"abc\"</ETag><Size>10</Size></Contents>\
              <EncodingType>url</EncodingType></ListBucketResult>"
         );
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let host = listener.local_addr().unwrap().to_string();
-        std::thread::spawn(move || {
-            for mut stream in listener.incoming().flatten() {
-                let _ = stream.read(&mut [0u8; 8192]);
-                let length = body.len();
-                let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}");
-            }
-        });
 
         list_mod_files(&ReposVersion {
-            s3_host_link: host,
+            s3_host_link: crate::net::serve(body),
             s3_bucket_name: "bucket".into(),
             s3_folder_name: "mod".into(),
             ..Default::default()
