@@ -127,10 +127,12 @@ fn remove_file_suffix(file: &Path, suffix: &str) {
     let name = gfs::file_name_of(file);
     let Some(original) = gfs::without_suffix(&name, suffix) else { return };
     // Never stashed, so this one came with a mod and is not to be trusted.
-    if original.eq_ignore_ascii_case(engine_package::MANIFEST) {
+    // Windows would drop dots and spaces at the end.
+    if original.trim_end_matches(['.', ' ']).eq_ignore_ascii_case(engine_package::MANIFEST) {
         return;
     }
-    if !file.exists() {
+    // Not a folder: only a mod has one of that name.
+    if !file.is_file() {
         return;
     }
     let restored = file.with_file_name(original);
@@ -179,7 +181,7 @@ fn rename_custom_file(file: &Path) {
 /// Move `file` aside under the `.GLR` suffix, or drop it if a stash exists.
 fn shadow_file(file: &Path) {
     let shadowed = PathBuf::from(format!("{}{}", file.display(), config::REPLACE_SUFFIX));
-    if shadowed.exists() {
+    if shadowed.is_file() {
         let _ = std::fs::remove_file(file);
     } else if let Err(e) = gfs::move_file(file, &shadowed) {
         log::debug!("could not shadow {}: {e}", file.display());
@@ -478,6 +480,13 @@ mod tests {
             assert!(!manifest.exists(), "{suffix} brought it back");
             fs::remove_dir_all(dir.join("game/GLM")).unwrap();
         }
+        // Windows drops dots and spaces at the end, and it would be back too.
+        for end in [".", " ", ". ."] {
+            let hidden = write(&format!("game/GLM/{}{end}.GLR", engine_package::MANIFEST));
+            remove_replace_suffixes(&hidden);
+            assert!(hidden.exists(), "{end:?} brought it back");
+        }
+        fs::remove_dir_all(dir.join("game/GLM")).unwrap();
 
         // Off Windows a loose file can have these in its name.
         #[cfg(unix)]
@@ -505,6 +514,18 @@ mod tests {
             fs::remove_dir_all(dir.join("game/GLM")).unwrap();
         }
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Every file in the game folder `game`, but for the mods, with its contents.
+    #[cfg(unix)]
+    fn files_of_the_game(game: &Path) -> std::collections::BTreeMap<PathBuf, String> {
+        let mut files = std::collections::BTreeMap::new();
+        gfs::visit_files(game, &mut |file| {
+            if !file.starts_with(game.join(config::MODS_FOLDER)) {
+                files.insert(file.to_path_buf(), std::fs::read_to_string(file).unwrap_or_default());
+            }
+        });
+        files
     }
 
     /// A whole launch under a stand-in Proton in a stand-in Steam library:
@@ -600,7 +621,7 @@ mod tests {
         fs::write(patch.folder_path().join("INIZH.gib"), "BIGF of the patch").unwrap();
         let session = crate::tasks::session_info(Game::ZeroHour, false);
 
-        prepare_game_files(&[version.clone(), patch], &session, 0, true, false, false);
+        prepare_game_files(&[version.clone(), patch.clone()], &session, 0, true, false, false);
         assert_eq!(fs::read_to_string(game.join("INIZH.big")).unwrap(), "BIGF of the patch");
         assert!(!gfs::is_symlink(&game.join("BINKW32.DLL")));
 
@@ -656,6 +677,38 @@ mod tests {
             config::user_data_dir(Game::ZeroHour),
             docs.join("Command and Conquer Generals Zero Hour Data")
         );
+
+        // Files and folders of a mod in the place of the game's own, or of
+        // where those are kept meanwhile, cost the game nothing.
+        for stock in ["MapsZH.big", "Data/Scripts/SkirmishScripts.scb", "Data/Scripts/Scripts.ini", "Maps/a.map"] {
+            fs::create_dir_all(game.join(stock).parent().unwrap()).unwrap();
+            fs::write(game.join(stock), format!("BIGF {stock}")).unwrap();
+        }
+        let hostile = [
+            "MapsZH.big.GLR/x.txt",
+            "Data/Scripts/SkirmishScripts.scb.GLR/x.txt",
+            "Data/Scripts/Scripts.ini/x.txt",
+            "Maps",
+        ];
+        for name in hostile {
+            fs::create_dir_all(mod_dir.join(name).parent().unwrap()).unwrap();
+            fs::write(mod_dir.join(name), "of the mod").unwrap();
+        }
+        fs::write(patch.folder_path().join("MapsZH.gib"), "BIGF of the patch").unwrap();
+        let before = files_of_the_game(&game);
+        for has_selected_mod in [true, false, true, false] {
+            prepare_game_files(&[version.clone(), patch.clone()], &session, 0, has_selected_mod, false, false);
+            restore_game_folder();
+            assert_eq!(files_of_the_game(&game), before);
+        }
+
+        // An empty folder, as a mod leaves behind, is in nobody's way.
+        fs::create_dir_all(game.join("Data/INI/Left.ini")).unwrap();
+        fs::write(mod_dir.join("data/ini/Left.ini"), "; test").unwrap();
+        prepare_game_files(std::slice::from_ref(&version), &session, 0, true, false, false);
+        assert!(gfs::is_symlink(&game.join("Data/INI/Left.ini")));
+        restore_game_folder();
+        assert_eq!(files_of_the_game(&game), before);
 
         let _ = fs::remove_dir_all(&root);
     }
