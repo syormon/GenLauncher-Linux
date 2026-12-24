@@ -276,6 +276,14 @@ pub fn stays_inside(name: &str) -> bool {
         && name.split(['/', '\\']).all(|part| part != ".." && !part.contains(':'))
 }
 
+/// The file name `name` without the `suffix` at its end, however often it is
+/// there. `None` when it is not, and when only dots and spaces would be left:
+/// that is not a name but the folder itself, or the one above.
+pub fn without_suffix<'a>(name: &'a str, suffix: &str) -> Option<&'a str> {
+    let original = name.trim_end_matches(suffix);
+    (original != name && !original.trim_matches(['.', ' ']).is_empty()).then_some(original)
+}
+
 /// Can `name`, from an untrusted source, be the name of a single folder? One
 /// of only dots and spaces cannot: it means the folder it is in or the one
 /// above, and Windows drops both from the end of a name.

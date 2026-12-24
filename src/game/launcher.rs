@@ -119,10 +119,7 @@ fn remove_replace_suffixes(file: &Path) {
 /// one like `...GLR` would turn into `..` and lead out of the game folder.
 fn remove_file_suffix(file: &Path, suffix: &str) {
     let name = gfs::file_name_of(file);
-    let Some(original) = name.strip_suffix(suffix).filter(|n| !n.trim_matches(['.', ' ']).is_empty())
-    else {
-        return;
-    };
+    let Some(original) = gfs::without_suffix(&name, suffix) else { return };
     if !file.exists() {
         return;
     }
@@ -455,6 +452,11 @@ mod tests {
             assert_eq!(fs::read_to_string(dir.join("game/a.big")).unwrap(), format!("game/a.big{suffix}"));
         }
 
+        // Stashed again while already stashed, it still comes back at once.
+        let stashed = write("game/twice.ini.GLR.GLR");
+        remove_replace_suffixes(&stashed);
+        assert!(dir.join("game/twice.ini").exists());
+
         // Off Windows a loose file can have these in its name.
         #[cfg(unix)]
         for name in ["a:b.ini", "Data\\INI\\loose.ini"] {
@@ -523,6 +525,12 @@ mod tests {
         fs::create_dir_all(mod_dir.join("data/ini")).unwrap();
         fs::write(mod_dir.join("data/ini/testmod.ini"), "; test").unwrap();
         fs::write(mod_dir.join("!TestMod.gib"), "BIGF and some more bytes").unwrap();
+        // The launcher hides a .big that is not the game's under `.GLR` first.
+        fs::write(mod_dir.join("!Plain.big"), "BIGF of the mod").unwrap();
+        // Names that carry the suffix already, as in a packed game folder.
+        for name in ["WindowZH.big.GLR", "..GLR"] {
+            fs::write(mod_dir.join(name), "BIGF of the mod").unwrap();
+        }
 
         // Logs what it was given, then acts like the retail generals.exe stub:
         // leaves game.dat running and exits at once.
@@ -562,6 +570,8 @@ mod tests {
         assert!(gfs::is_symlink(&game.join("Data/INI/testmod.ini")));
         assert!(!game.join("data").exists(), "a second, lower-case data folder was created");
         assert!(gfs::is_symlink(&game.join("!TestMod.big")));
+        assert!(gfs::is_symlink(&game.join("!Plain.big")));
+        assert!(gfs::is_symlink(&game.join("WindowZH.big")));
 
         let settings = ProtonSettings {
             proton: fake_proton.display().to_string(),
@@ -598,6 +608,10 @@ mod tests {
         restore_game_folder();
         assert!(!game.join("Data/INI/testmod.ini").exists());
         assert!(!game.join("!TestMod.big").exists());
+        // The game's own archive is back, and nothing was left beside the game.
+        assert_eq!(fs::read_to_string(game.join("WindowZH.big")).unwrap(), "BIGF");
+        assert_eq!(gfs::list_files(game.parent().unwrap()), Vec::<PathBuf>::new());
+        assert!(!gfs::is_symlink(&game.with_file_name("Zero Hour.big")));
 
         assert_eq!(
             config::user_data_dir(Game::ZeroHour),
