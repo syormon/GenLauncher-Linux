@@ -626,6 +626,28 @@ mod tests {
     }
 
     #[test]
+    fn a_7z_entry_never_unpacks_outside_the_folder() {
+        use sevenz_rust2::{ArchiveEntry, ArchiveWriter};
+
+        let dir = scratch("7z-escape");
+        let archive = dir.join("evil.7z");
+        // Entries are staged in a folder inside `out`, so two levels up is `dir`.
+        let climbed = dir.join("climbed.txt");
+        let absolute = dir.join("absolute.txt");
+
+        for name in ["../../climbed.txt", absolute.to_str().unwrap()] {
+            let mut writer = ArchiveWriter::create(&archive).unwrap();
+            writer.push_archive_entry(ArchiveEntry::new_file(name), Some(&b"no"[..])).unwrap();
+            writer.finish().unwrap();
+
+            let result = extract(&archive, &dir.join("out"), true);
+            assert!(!climbed.exists() && !absolute.exists(), "{name} was written outside the folder");
+            assert!(result.is_err(), "{name} was accepted");
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn zip_and_7z_never_need_an_external_tool() {
         assert!(can_extract(Path::new("mod.zip")));
         assert!(can_extract(Path::new("mod.7z")));

@@ -30,7 +30,7 @@ hex = "0.4"
 quick-xml = "0.37"
 
 zip = { version = "2", default-features = false, features = ["deflate", "bzip2", "zstd", "time"] }
-sevenz-rust2 = "0.13"
+sevenz-rust2 = "0.30"
 # The managed GE-Proton (.tar.gz) and Steam Linux Runtime (.tar.xz) on Linux.
 tar = "0.4"
 flate2 = "1"
