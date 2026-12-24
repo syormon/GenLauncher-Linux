@@ -268,6 +268,14 @@ pub fn sanitize_file_name(name: &str) -> String {
         .to_owned()
 }
 
+/// Does `name`, a relative path from an untrusted source, stay inside the
+/// folder it gets joined to? Either slash separates, and a `:` names a drive,
+/// so that the answer is the same on every platform.
+pub fn stays_inside(name: &str) -> bool {
+    !name.starts_with(['/', '\\'])
+        && name.split(['/', '\\']).all(|part| part != ".." && !part.contains(':'))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
