@@ -109,23 +109,24 @@ fn restore_stock_scripts() {
 }
 
 fn remove_replace_suffixes(file: &Path) {
-    let text = file.to_string_lossy();
-    if text.contains(config::REPLACE_SUFFIX) {
-        remove_file_suffix(file, config::REPLACE_SUFFIX);
-    } else if text.contains(config::ORIGINAL_FILE_SUFFIX) {
-        remove_file_suffix(file, config::ORIGINAL_FILE_SUFFIX);
-    }
+    remove_file_suffix(file, config::REPLACE_SUFFIX);
+    remove_file_suffix(file, config::ORIGINAL_FILE_SUFFIX);
 }
 
 /// Rename `file` back by stripping `suffix`, replacing whatever is in the way.
+///
+/// Only the end of the file's own name counts. Mods can hold any name, and
+/// one like `...GLR` would turn into `..` and lead out of the game folder.
 fn remove_file_suffix(file: &Path, suffix: &str) {
+    let name = gfs::file_name_of(file);
+    let Some(original) = name.strip_suffix(suffix).filter(|n| !n.trim_matches(['.', ' ']).is_empty())
+    else {
+        return;
+    };
     if !file.exists() {
         return;
     }
-    let restored = PathBuf::from(file.to_string_lossy().replace(suffix, ""));
-    if restored == file {
-        return;
-    }
+    let restored = file.with_file_name(original);
 
     if restored.exists() || gfs::is_symlink(&restored) {
         let _ = gfs::remove_symlink(&restored);
@@ -429,6 +430,57 @@ mod tests {
             RemoteFileInfo { file_name: "no-extension".into(), hash: "0".into(), size: 0 },
         ];
         assert!(mod_files_are_correct(&files));
+    }
+
+    #[test]
+    fn restoring_a_stashed_file_never_moves_it_to_another_folder() {
+        use std::fs;
+
+        let dir = std::env::temp_dir().join(format!("gl-restore-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let write = |rel: &str| {
+            let path = dir.join(rel);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, rel).unwrap();
+            path
+        };
+
+        // What the launcher stashes comes back under its own name, also over
+        // a file that took its place.
+        for suffix in [config::REPLACE_SUFFIX, config::ORIGINAL_FILE_SUFFIX] {
+            write("game/a.big");
+            let stashed = write(&format!("game/a.big{suffix}"));
+            remove_replace_suffixes(&stashed);
+            assert!(!stashed.exists());
+            assert_eq!(fs::read_to_string(dir.join("game/a.big")).unwrap(), format!("game/a.big{suffix}"));
+        }
+
+        // Off Windows a loose file can have these in its name.
+        #[cfg(unix)]
+        for name in ["a:b.ini", "Data\\INI\\loose.ini"] {
+            let stashed = write(&format!("game/{name}{}", config::REPLACE_SUFFIX));
+            remove_replace_suffixes(&stashed);
+            assert!(dir.join("game").join(name).exists(), "{name} was not restored");
+        }
+
+        // A mod can hold any name. `...GLR` without the suffix is `..`.
+        let victim = write("victim.txt");
+        for name in [
+            "...GLR/...GLR/victim.txt",
+            "...GOF/...GOF/victim.txt",
+            "...GLR/...GLR/victim.txt.GLR",
+            "My.GLR Mod/victim.txt",
+            "...GLR",
+            ".GLR",
+        ] {
+            let file = write(&format!("game/GLM/{name}"));
+            let folder = file.parent().unwrap().to_path_buf();
+            remove_replace_suffixes(&file);
+            assert_eq!(fs::read_to_string(&victim).unwrap(), "victim.txt", "{name} replaced a file outside");
+            assert_eq!(gfs::list_files(&folder).len(), 1, "{name} left its folder");
+            fs::remove_dir_all(dir.join("game/GLM")).unwrap();
+        }
+        let _ = fs::remove_dir_all(&dir);
     }
 
     /// A whole launch under a stand-in Proton in a stand-in Steam library:
