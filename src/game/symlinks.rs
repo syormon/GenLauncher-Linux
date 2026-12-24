@@ -117,6 +117,10 @@ fn create_mirror_for_big(
             config::REPLACE_SUFFIX
         ));
 
+        // A link in the place of the stash is a mod's file of that name. Taken
+        // for the stash, it would cost the game its own archive.
+        remove_symlink_file(&shadowed);
+
         if shadowed.exists() || gfs::is_symlink(&target_big) {
             // We already have the pristine copy stashed, or this is our own link.
             let _ = gfs::remove_symlink(&target_big);

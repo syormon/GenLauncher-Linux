@@ -786,7 +786,7 @@ mod tests {
     /// it wrote itself will do.
     #[test]
     fn a_download_cannot_bring_an_engine_manifest() {
-        use crate::game::engine_package::{is_package, MANIFEST};
+        use crate::game::engine_package::MANIFEST;
 
         let dir = std::env::temp_dir().join(format!("gl-commit-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -796,7 +796,7 @@ mod tests {
         std::fs::write(staging.join("Mod.gib"), "BIGF").unwrap();
 
         commit_staging(&staging, &installed).unwrap();
-        assert!(!is_package(&installed));
+        assert!(!installed.join(MANIFEST).exists());
         assert!(installed.join("Mod.gib").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }

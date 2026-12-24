@@ -89,13 +89,19 @@ pub fn prepare_game_files(
         // A game engine package is its executables and libraries, so they
         // are linked in as well; a mod's never are.
         let links_for_mod =
-            version.kind() != ModificationType::Executable && !engine_package::is_package(&folder);
+            version.kind() != ModificationType::Executable && !is_engine_package(version, &folder);
         symlinks::create_mirrors_from_folder(&folder, "", create_links_on_empty_bigs, links_for_mod);
     }
 
     for exe in versions.iter().filter(|v| v.kind() == ModificationType::Executable) {
         symlinks::create_mirrors_for_exe(root, &exe.folder_name());
     }
+}
+
+/// Only what is selected as a mod can be an engine package, and only with a
+/// manifest that can be used.
+fn is_engine_package(version: &ModVersion, folder: &Path) -> bool {
+    version.kind() == ModificationType::Mod && engine_package::EnginePackage::read(folder).is_some()
 }
 
 /// With no mod selected, the stock scripts must come back out of the `.GLR` stash.
@@ -120,6 +126,10 @@ fn remove_replace_suffixes(file: &Path) {
 fn remove_file_suffix(file: &Path, suffix: &str) {
     let name = gfs::file_name_of(file);
     let Some(original) = gfs::without_suffix(&name, suffix) else { return };
+    // Never stashed, so this one came with a mod and is not to be trusted.
+    if original.eq_ignore_ascii_case(engine_package::MANIFEST) {
+        return;
+    }
     if !file.exists() {
         return;
     }
@@ -457,6 +467,18 @@ mod tests {
         remove_replace_suffixes(&stashed);
         assert!(dir.join("game/twice.ini").exists());
 
+        // The launcher never stashes an engine manifest, so this one is a
+        // mod's, hidden from the check when it was installed.
+        for suffix in [".GLR", ".GOF", ".GLR.GLR", ".GLR.GOF", ".GOF.GLR"] {
+            write(&format!("game/GLM/Mod/1.0/{}{suffix}", engine_package::MANIFEST));
+            for _ in 0..3 {
+                gfs::visit_files(&dir.join("game/GLM"), &mut |file| remove_replace_suffixes(file));
+            }
+            let manifest = dir.join("game/GLM/Mod/1.0").join(engine_package::MANIFEST);
+            assert!(!manifest.exists(), "{suffix} brought it back");
+            fs::remove_dir_all(dir.join("game/GLM")).unwrap();
+        }
+
         // Off Windows a loose file can have these in its name.
         #[cfg(unix)]
         for name in ["a:b.ini", "Data\\INI\\loose.ini"] {
@@ -520,6 +542,7 @@ mod tests {
             fs::write(game.join(name), "").unwrap();
         }
         fs::write(game.join("WindowZH.big"), "BIGF").unwrap();
+        fs::write(game.join("INIZH.big"), "BIGF").unwrap();
 
         let mod_dir = game.join("GLM/Test Mod/1.0");
         fs::create_dir_all(mod_dir.join("data/ini")).unwrap();
@@ -531,6 +554,12 @@ mod tests {
         for name in ["WindowZH.big.GLR", "..GLR"] {
             fs::write(mod_dir.join(name), "BIGF of the mod").unwrap();
         }
+        // No archive itself, but in the place of the stash for the game's own.
+        fs::write(mod_dir.join("INIZH.big.GLR"), "x").unwrap();
+        // An engine manifest that is no such thing does not get the mod's
+        // libraries linked in.
+        fs::write(mod_dir.join(engine_package::MANIFEST), "{}").unwrap();
+        fs::write(mod_dir.join("binkw32.dll"), "of the mod").unwrap();
 
         // Logs what it was given, then acts like the retail generals.exe stub:
         // leaves game.dat running and exits at once.
@@ -562,9 +591,18 @@ mod tests {
             installed: true,
             ..Default::default()
         };
+        // A patch goes in after the mod, so after its `INIZH.big.GLR`.
+        let mut patch = version.clone();
+        patch.info.name = "Test Patch".into();
+        patch.info.dependence_name = "Test Mod".into();
+        patch.info.modification_type = ModificationType::Patch;
+        fs::create_dir_all(patch.folder_path()).unwrap();
+        fs::write(patch.folder_path().join("INIZH.gib"), "BIGF of the patch").unwrap();
         let session = crate::tasks::session_info(Game::ZeroHour, false);
 
-        prepare_game_files(std::slice::from_ref(&version), &session, 0, true, false, false);
+        prepare_game_files(&[version.clone(), patch], &session, 0, true, false, false);
+        assert_eq!(fs::read_to_string(game.join("INIZH.big")).unwrap(), "BIGF of the patch");
+        assert!(!gfs::is_symlink(&game.join("BINKW32.DLL")));
 
         // The mod's `data/ini` went into the game's `Data/INI`, not beside it.
         assert!(gfs::is_symlink(&game.join("Data/INI/testmod.ini")));
@@ -610,6 +648,7 @@ mod tests {
         assert!(!game.join("!TestMod.big").exists());
         // The game's own archive is back, and nothing was left beside the game.
         assert_eq!(fs::read_to_string(game.join("WindowZH.big")).unwrap(), "BIGF");
+        assert_eq!(fs::read_to_string(game.join("INIZH.big")).unwrap(), "BIGF");
         assert_eq!(gfs::list_files(game.parent().unwrap()), Vec::<PathBuf>::new());
         assert!(!gfs::is_symlink(&game.with_file_name("Zero Hour.big")));
 

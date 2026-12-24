@@ -1193,7 +1193,7 @@ mod tests {
 
     #[test]
     fn an_addon_from_files_cannot_bring_an_engine_manifest() {
-        use game::engine_package::{is_package, MANIFEST};
+        use game::engine_package::MANIFEST;
 
         let dir = std::env::temp_dir().join(format!("gl-tasks-manifest-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
@@ -1205,7 +1205,7 @@ mod tests {
 
         let addon = dir.join("GLM/My Mod/Addons/HUD/1.0");
         install_files(&files, &addon, Game::ZeroHour, None, None, &|_, _| {}).unwrap();
-        assert!(!is_package(&addon));
+        assert!(!addon.join(MANIFEST).exists());
         assert!(addon.join("!Mod.gib").exists());
         let _ = fs::remove_dir_all(&dir);
     }

@@ -73,16 +73,12 @@ pub struct LaunchProfile {
 /// Delete a manifest that came with a mod. It says which program to start and
 /// how, so only one written by [`mark`] is to be trusted.
 pub fn discard_manifest(version_folder: &Path) -> Result<()> {
-    if is_package(version_folder) {
-        std::fs::remove_file(version_folder.join(MANIFEST))
-            .with_context(|| format!("cannot delete {MANIFEST} in {}", version_folder.display()))?;
+    match std::fs::remove_file(version_folder.join(MANIFEST)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            Err(e).with_context(|| format!("cannot delete {MANIFEST} in {}", version_folder.display()))
+        }
+        _ => Ok(()),
     }
-    Ok(())
-}
-
-/// Is `version_folder` an engine package? Cheap: it only looks for the manifest.
-pub fn is_package(version_folder: &Path) -> bool {
-    version_folder.join(MANIFEST).is_file()
 }
 
 impl EnginePackage {
