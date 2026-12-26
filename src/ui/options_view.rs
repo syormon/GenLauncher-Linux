@@ -258,16 +258,9 @@ fn launcher_settings(app: &mut GenLauncherApp, state: &mut OptionsState, ui: &mu
     ui.add_space(12.0);
     ui.horizontal_wrapped(|ui| {
         for (label, url) in [
-            (i18n::tr("Discord"), config::GENLAUNCHER_DISCORD),
-            (
-                i18n::tr("Authors"),
-                "https://github.com/p0ls3r/GenLauncherModsData/blob/master/Authors.txt",
-            ),
-            (
-                i18n::tr("Sponsors"),
-                "https://github.com/p0ls3r/GenLauncherModsData/blob/master/Sponsors.txt",
-            ),
-            (i18n::tr("Donate"), "https://boosty.to/genlauncher"),
+            ("ModDB".to_owned(), config::MODDB_PAGE),
+            (i18n::tr("SourceCode"), config::SOURCE_CODE),
+            (i18n::tr("OriginalGenLauncher"), config::ORIGINAL_GENLAUNCHER),
         ] {
             if ui.link(RichText::new(label).size(12.0)).clicked() {
                 util::open_external(url);

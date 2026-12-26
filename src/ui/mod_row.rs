@@ -26,6 +26,8 @@ pub enum RowAction {
     Download,
     SelectVersion(String),
     DeleteVersion(String),
+    /// Forget an executable the user picked, leaving its file alone.
+    RemoveFromList,
     OpenUrl(String),
     /// Which game engine to start this mod with, when it ships its own.
     SetEngine(EngineChoice),
@@ -303,14 +305,20 @@ fn header(
     let palette = ctx.palette;
     let mut action = None;
 
-    // A game engine package gets a tag, so it stands apart from the mods
-    // around it.
+    // Tags set apart what did not come from the repository, and what is a
+    // game engine rather than a mod.
+    let mut tags = Vec::new();
+    if is_user_added_mod(modification) {
+        tags.push(theme::Tag::blue(i18n::tr("UserAddedTag")));
+    }
+    if ctx.engine_package.is_some() {
+        tags.push(theme::Tag::accent(i18n::tr("GameEngineTag"), palette));
+    }
     let detail = theme::tagged_text(
-        &latest_version_label(modification, ctx.engine_package.is_some()),
-        ctx.engine_package.is_some().then(|| i18n::tr("GameEngineTag")).as_deref(),
+        &latest_version_label(modification),
+        &tags,
         detail_size,
         if ctx.selected { palette.default_text } else { palette.inactive_border },
-        palette,
     );
 
     ui.horizontal(|ui| {
@@ -341,18 +349,20 @@ fn name_text(modification: &GameModification, selected: bool, palette: &Palette)
     }
 }
 
-fn latest_version_label(modification: &GameModification, engine_package: bool) -> String {
-    let version = modification
-        .latest_version()
-        .map(|v| v.version().to_owned())
-        .unwrap_or_default();
-    let mut label = format!("{}{version}", i18n::tr("LatestVersion"));
-    if modification.kind() == ModificationType::Mod && modification.is_user_added() {
-        label.push(' ');
-        // The tag beside it already says what it is.
-        label.push_str(&i18n::tr(if engine_package { "UserAdded" } else { "UserAddedMod" }));
+fn latest_version_label(modification: &GameModification) -> String {
+    // An executable the user picked has no version; say which file it is.
+    if let Some(path) = modification.latest.picked_exe_path() {
+        return path.display().to_string();
     }
-    label
+    let version = modification.latest_version().map(|v| v.version()).unwrap_or_default();
+    format!("{}{version}", i18n::tr("LatestVersion"))
+}
+
+/// Is this a mod, or an executable, the user added from their own files?
+/// Patches and addons are not mods.
+fn is_user_added_mod(modification: &GameModification) -> bool {
+    (modification.kind() == ModificationType::Mod && modification.is_user_added())
+        || !modification.latest.picked_exe.is_empty()
 }
 
 const VERSION_PICKER_WIDTH: f32 = 190.0;
@@ -363,7 +373,7 @@ fn version_picker(
     modification: &GameModification,
     ctx: &RowContext<'_>,
 ) -> Option<RowAction> {
-    if ctx.installed_versions.is_empty() {
+    if ctx.installed_versions.is_empty() || !modification.latest.picked_exe.is_empty() {
         return None;
     }
 
@@ -413,6 +423,19 @@ fn update_button(
     ctx: &RowContext<'_>,
 ) -> Option<RowAction> {
     let palette = ctx.palette;
+
+    // Nothing to download, and no version list to delete it from.
+    if !modification.latest.picked_exe.is_empty() {
+        return ui
+            .add_enabled(
+                ctx.enabled,
+                egui::Button::new(RichText::new(i18n::tr("RemoveFromList")).size(13.0))
+                    .min_size(Vec2::new(128.0, 25.0)),
+            )
+            .on_hover_text(i18n::tr("RemoveFromListHint"))
+            .clicked()
+            .then_some(RowAction::RemoveFromList);
+    }
 
     let downloading = ctx.download.is_some();
     let latest_installed =
@@ -686,7 +709,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_mod_with_nowhere_to_download_from_is_labelled_user_added() {
+    fn only_a_mod_with_nowhere_to_download_from_is_tagged_user_added() {
         let version = |kind, link: &str| ModVersion {
             info: ReposVersion {
                 name: "Contra".to_owned(),
@@ -698,16 +721,11 @@ mod tests {
             installed: true,
             ..Default::default()
         };
-        let label = |v: &ModVersion| latest_version_label(&GameModification::new(v), false);
-        let marker = i18n::tr("UserAddedMod");
+        let tagged = |v: &ModVersion| is_user_added_mod(&GameModification::new(v));
 
-        let added = label(&version(ModificationType::Mod, ""));
-        assert!(added.contains("009") && added.ends_with(&marker), "{added:?}");
-        let listed = label(&version(ModificationType::Mod, "https://example.com/contra.zip"));
-        assert!(!listed.contains(&marker), "{listed:?}");
-        // Patches and addons are not mods.
-        let addon = label(&version(ModificationType::Addon, ""));
-        assert!(!addon.contains(&marker), "{addon:?}");
+        assert!(tagged(&version(ModificationType::Mod, "")));
+        assert!(!tagged(&version(ModificationType::Mod, "https://example.com/contra.zip")));
+        assert!(!tagged(&version(ModificationType::Addon, "")), "addons are not mods");
     }
 
     const LONG_NAME: &str = "Generals Project Raptor War Commanders Extended Edition";

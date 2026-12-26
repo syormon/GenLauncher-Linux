@@ -8,7 +8,7 @@ use std::process::Command;
 use std::time::Instant;
 
 use crate::config::{self, Game, SessionInfo};
-use crate::game::{big, engine_package, proton, symlinks};
+use crate::game::{big, client_exe, engine_package, proton, symlinks};
 use crate::model::{ModVersion, ModificationType, ProtonSettings};
 use crate::util::fs as gfs;
 
@@ -84,7 +84,7 @@ pub fn prepare_game_files(
         apply_camera_height(versions, camera_height);
     }
 
-    for version in versions {
+    for version in versions.iter().filter(|v| v.picked_exe.is_empty()) {
         let folder = version.folder_path();
         // A game engine package is its executables and libraries, so they
         // are linked in as well; a mod's never are.
@@ -94,7 +94,12 @@ pub fn prepare_game_files(
     }
 
     for exe in versions.iter().filter(|v| v.kind() == ModificationType::Executable) {
-        symlinks::create_mirrors_for_exe(root, &exe.folder_name());
+        if exe.picked_exe.is_empty() {
+            symlinks::create_mirrors_for_exe(root, &exe.folder_name());
+        } else if let Err(e) = client_exe::link_picked(exe) {
+            // Starting it reports the failure.
+            log::warn!("{e:#}");
+        }
     }
 }
 
@@ -146,7 +151,7 @@ fn rename_non_game_big_file(file: &Path, game_files: &HashSet<String>) {
     if game_files.contains(&name) {
         return;
     }
-    if file.to_string_lossy().contains(config::STEAM_FOLDER_NAME) {
+    if file.to_string_lossy().contains(config::STEAM_FOLDER_NAME) || client_exe::is_client_data(file) {
         return;
     }
     if !big::is_big_archive(file) {
@@ -162,7 +167,7 @@ fn rename_custom_file(file: &Path) {
         return;
     }
     // Files inside our own mod store are the source of the links, not targets.
-    if file.to_string_lossy().contains(config::MODS_FOLDER) {
+    if file.to_string_lossy().contains(config::MODS_FOLDER) || client_exe::is_client_data(file) {
         return;
     }
     shadow_file(file);
@@ -284,7 +289,7 @@ pub fn run_game(
         executables
             .iter()
             .find(|v| v.info.replaces_original_game_file)
-            .map(|v| v.info.executable_file_name.clone())
+            .map(|v| client_exe::file_to_start(v))
             .unwrap_or_else(|| "generals.exe".to_owned())
     });
 
@@ -296,6 +301,7 @@ pub fn run_game(
         args.push("-quickstart".to_owned());
         args.push("-noshellmap".to_owned());
     }
+    args.extend(client_exe::extra_args(&main_exe, versions));
     args.extend(
         extra_params.split_whitespace().map(str::to_owned),
     );

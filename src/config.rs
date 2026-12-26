@@ -33,7 +33,10 @@ pub const VERSION_FOLDER_COPY_SUFFIX: &str = ".GLTC";
 /// Suffix for the pristine copy of a .big we patch (camera height).
 pub const ORIGINAL_FILE_SUFFIX: &str = ".GOF";
 
-pub const GENLAUNCHER_DISCORD: &str = "https://discord.gg/fFGpudz5hV";
+/// The links at the bottom of the options.
+pub const MODDB_PAGE: &str = "https://www.moddb.com/mods/genlauncher-linux";
+pub const SOURCE_CODE: &str = "https://github.com/syormon/GenLauncher-Linux";
+pub const ORIGINAL_GENLAUNCHER: &str = "https://github.com/p0ls3r/GenLauncher";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Game {

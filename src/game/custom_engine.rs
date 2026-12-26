@@ -134,6 +134,12 @@ fn is_game_engine(bytes: &[u8]) -> bool {
         && !contains(bytes, WORLD_BUILDER_MARKER)
 }
 
+/// Is the program at `path` a World Builder rather than a game?
+pub fn is_world_builder(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|m| ENGINE_SIZE.contains(&m.len()))
+        && std::fs::read(path).is_ok_and(|bytes| contains(&bytes, WORLD_BUILDER_MARKER))
+}
+
 fn contains(haystack: &[u8], needle: &[u8]) -> bool {
     haystack.windows(needle.len()).any(|window| window == needle)
 }

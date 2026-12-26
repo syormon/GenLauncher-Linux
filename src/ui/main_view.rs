@@ -159,7 +159,18 @@ fn add_buttons(app: &mut GenLauncherApp, ui: &mut egui::Ui) {
                 }
             }
 
-            Tab::Exes => {}
+            Tab::Exes => {
+                if ui
+                    .add_sized(
+                        Vec2::new(200.0, 28.0),
+                        egui::Button::new(RichText::new(i18n::tr("AddExe")).size(13.0)),
+                    )
+                    .on_hover_text(i18n::tr("AddExeHint"))
+                    .clicked()
+                {
+                    add_executable(app);
+                }
+            }
         });
 
         if app.busy {
@@ -227,6 +238,17 @@ fn start_manual_add(app: &mut GenLauncherApp, kind: ModificationType) {
         version,
         error: None,
     });
+}
+
+fn add_executable(app: &mut GenLauncherApp) {
+    let Some(path) = crate::ui::dialogs::pick_executable() else { return };
+    match crate::game::client_exe::picked(&path) {
+        Ok(exe) => {
+            app.store.add_picked_exe(exe);
+            app.store.save();
+        }
+        Err(e) => app.show_dialog(Dialog::error(i18n::tr("OperationAborted"), format!("{e:#}"))),
+    }
 }
 
 fn list(app: &mut GenLauncherApp, ui: &mut egui::Ui) {
@@ -456,6 +478,11 @@ fn apply_action(
             app.delete_version(kind, name, &version);
         }
 
+        RowAction::RemoveFromList => {
+            app.store.remove_picked_exe(name);
+            app.store.save();
+        }
+
         RowAction::OpenUrl(url) => util::open_external(&url),
 
         RowAction::SetEngine(choice) => app.set_engine_choice(name, choice),
@@ -529,7 +556,10 @@ fn ensure_a_version_is_picked(modification: &mut GameModification) {
 fn open_mod_folder(app: &mut GenLauncherApp, kind: ModificationType, name: &str) {
     let Some(modification) = app.store.modification(kind, name) else { return };
     let Some(version) = modification.display_version() else { return };
-    let path = version.folder_path();
+    let path = match version.picked_exe_path() {
+        Some(exe) => exe.parent().map(Into::into).unwrap_or_default(),
+        None => version.folder_path(),
+    };
 
     if path.is_dir() && gfs::folder_contains_files(&path) {
         util::open_external(&path.to_string_lossy());
@@ -673,12 +703,12 @@ fn side_panel(app: &mut GenLauncherApp, ui: &mut egui::Ui) {
     // Tagged when the user chose to start offline, so it stays in view that
     // nothing is being downloaded or updated.
     let offline = app.offline_by_choice();
+    let tag = offline.then(|| theme::Tag::accent(i18n::tr("OfflineTag"), &app.palette));
     ui.label(theme::tagged_text(
         &format!("{}{}", i18n::tr("CurrentVersion"), config::VERSION),
-        offline.then(|| i18n::tr("OfflineTag")).as_deref(),
+        tag.as_slice(),
         14.0,
         ui.visuals().text_color(),
-        &app.palette,
     ));
 
     if !app.store.connected && !offline {

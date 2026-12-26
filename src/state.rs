@@ -205,6 +205,58 @@ impl Store {
     pub fn refresh_local_modifications(&mut self) {
         self.add_unregistered_modifications();
         self.drop_missing_modifications();
+        self.check_picked_exes();
+    }
+
+    /// An executable the user picked is only pointed at, so it can go missing,
+    /// or come back with the drive it is on. Either way it stays listed until
+    /// the user removes it.
+    fn check_picked_exes(&mut self) {
+        for exe in &mut self.data.exes {
+            for version in &mut exe.versions {
+                if let Some(path) = version.picked_exe_path() {
+                    version.installed = path.is_file();
+                    exe.latest.installed = version.installed;
+                }
+            }
+        }
+    }
+
+    /// List an executable the user picked and select it, in place of any other
+    /// that takes the same slot. Picking one that is already listed selects it.
+    pub fn add_picked_exe(&mut self, mut exe: ModVersion) {
+        let listed = self.data.exes.iter().find(|m| m.latest.picked_exe == exe.picked_exe);
+        if let Some(listed) = listed {
+            exe.info.name = listed.name().to_owned();
+        } else {
+            let wanted = exe.info.name.clone();
+            let mut number = 2;
+            while self.modification(ModificationType::Executable, &exe.info.name).is_some() {
+                exe.info.name = format!("{wanted} ({number})");
+                number += 1;
+            }
+        }
+
+        for other in &mut self.data.exes {
+            let info = &other.latest.info;
+            if info.replaces_original_game_file == exe.info.replaces_original_game_file
+                && info.replaces_original_wb_file == exe.info.replaces_original_wb_file
+            {
+                other.set_selected(false);
+            }
+        }
+        exe.is_selected = true;
+        self.data.add_or_update(&exe);
+        // Listed before under this name with another version picked, or none.
+        if let Some(listed) = self.modification_mut(ModificationType::Executable, exe.name()) {
+            listed.set_selected(true);
+        }
+    }
+
+    /// Take an executable the user picked off the list. The file is theirs and
+    /// is left alone.
+    pub fn remove_picked_exe(&mut self, name: &str) {
+        self.data.exes.retain(|m| m.latest.picked_exe.is_empty() || !m.name().eq_ignore_ascii_case(name));
     }
 
     fn add_unregistered_modifications(&mut self) {
@@ -314,6 +366,9 @@ impl Store {
                     if version.kind() == ModificationType::Advertising {
                         continue;
                     }
+                    if version.picked_exe_path().is_some() {
+                        continue;
+                    }
                     let folder = version.folder_path();
                     if folder.is_dir() && gfs::folder_contains_files(&folder) {
                         continue;
@@ -375,6 +430,12 @@ impl Store {
     pub fn delete_version(&mut self, version: &ModVersion) -> Result<()> {
         if version.kind() == ModificationType::Advertising {
             self.data.delete(version);
+            return Ok(());
+        }
+
+        // Not ours to delete: it is a file of the user's, wherever it is.
+        if version.picked_exe_path().is_some() {
+            self.remove_picked_exe(version.name());
             return Ok(());
         }
 
@@ -518,6 +579,46 @@ mod tests {
         assert_eq!(active.len(), 2);
         assert!(active.iter().any(|v| v.name() == "ROTR"));
         assert!(active.iter().any(|v| v.name() == "HUD"));
+    }
+
+    #[test]
+    fn a_picked_executable_is_listed_selected_and_forgotten_without_touching_its_file() {
+        let dir = std::env::temp_dir().join(format!("gl-picked-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("other")).unwrap();
+        let (file, other) = (dir.join("Client.exe"), dir.join("other/Client.exe"));
+        std::fs::write(&file, "MZ").unwrap();
+        std::fs::write(&other, "MZ").unwrap();
+        let pick = |path: &Path| crate::game::client_exe::picked(path).unwrap();
+        let selected = |store: &Store| -> Vec<String> {
+            store.selected_exe_versions().iter().map(|v| v.name().to_owned()).collect()
+        };
+
+        let mut store = Store::new(Game::ZeroHour);
+        store.data.exes.clear();
+        store.add_picked_exe(pick(&file));
+        store.add_picked_exe(pick(&other));
+        assert_eq!(selected(&store), ["Client (2)"], "one name each, and only the newest runs");
+        store.add_picked_exe(pick(&file));
+        assert_eq!((selected(&store), store.data.exes.len()), (vec!["Client".to_owned()], 2));
+
+        // It survives a save, and a rescan that finds no folder for it.
+        let yaml = serde_yaml_ng::to_string(&store.data).unwrap();
+        store.data = serde_yaml_ng::from_str(&yaml).unwrap();
+        store.drop_missing_modifications();
+        store.check_picked_exes();
+        assert_eq!(selected(&store), ["Client"]);
+        assert!(store.active_versions()[0].installed);
+
+        // Gone, it stays listed but cannot be launched.
+        std::fs::remove_file(&file).unwrap();
+        store.check_picked_exes();
+        assert!(!store.active_versions()[0].installed);
+
+        let listed = store.modification(ModificationType::Executable, "Client (2)").unwrap().versions[0].clone();
+        store.delete_version(&listed).unwrap();
+        assert_eq!(store.data.exes.len(), 1);
+        assert!(other.is_file(), "the user's file must be left alone");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

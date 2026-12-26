@@ -252,20 +252,49 @@ pub fn heading(ui: &mut Ui, palette: &Palette, text: &str) {
     ui.add_space(2.0);
 }
 
-/// `label`, followed by `tag` in a small filled box when there is one: the
-/// GAME ENGINE mark on a card, the OFFLINE mark beside the version.
-pub fn tagged_text(label: &str, tag: Option<&str>, size: f32, color: Color32, palette: &Palette) -> LayoutJob {
+/// The fill of a [`Tag::blue`]: the same in every palette, so it stays blue
+/// under Generals' orange and a mod's own colours.
+const TAG_BLUE: Color32 = Color32::from_rgb(0x1f, 0x6f, 0xeb);
+
+/// A word in a small filled box, set after a line of text.
+pub struct Tag {
+    text: String,
+    color: Color32,
+    fill: Color32,
+}
+
+impl Tag {
+    /// In the palette's accent colour: GAME ENGINE on a card, OFFLINE beside
+    /// the version.
+    pub fn accent(text: String, palette: &Palette) -> Self {
+        Self { text, color: palette.dark_background, fill: palette.active }
+    }
+
+    /// White on blue: USER ADDED on a card.
+    pub fn blue(text: String) -> Self {
+        Self { text, color: Color32::WHITE, fill: TAG_BLUE }
+    }
+}
+
+/// `label`, followed by `tags`.
+pub fn tagged_text(label: &str, tags: &[Tag], size: f32, color: Color32) -> LayoutJob {
     let mut job = LayoutJob::default();
-    job.append(label, 0.0, TextFormat { font_id: FontId::proportional(size), color, ..Default::default() });
-    if let Some(tag) = tag {
-        // No-break spaces pad the tag inside its background.
+    let plain = TextFormat { font_id: FontId::proportional(size), color, ..Default::default() };
+    job.append(label, 0.0, plain.clone());
+    for tag in tags {
+        // The gap before a tag is an ordinary space, so a line can wrap there.
+        job.append(" ", size * 0.35, plain.clone());
+        // No-break spaces pad the tag inside its background, and keep it whole
+        // when the line wraps.
         job.append(
-            &format!("\u{a0}{tag}\u{a0}"),
-            size * 0.6,
+            &format!("\u{a0}{}\u{a0}", tag.text.replace(' ', "\u{a0}")),
+            0.0,
             TextFormat {
                 font_id: FontId::proportional(size * 0.85),
-                color: palette.dark_background,
-                background: palette.active,
+                color: tag.color,
+                background: tag.fill,
+                // Else the fill of a tag that starts a line overhangs it.
+                expand_bg: 0.0,
                 valign: Align::Center,
                 ..Default::default()
             },
@@ -278,6 +307,26 @@ pub fn tagged_text(label: &str, tag: Option<&str>, size: f32, color: Color32, pa
 mod tests {
     use super::*;
     use crate::config::Game;
+
+    #[test]
+    fn a_tag_moves_to_the_next_line_whole() {
+        let palette = Palette::for_game(Game::ZeroHour);
+        let ctx = egui::Context::default();
+        let mut lines = Vec::new();
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let tags = [Tag::blue("USER ADDED".into()), Tag::accent("GAME ENGINE".into(), &palette)];
+            let mut job = tagged_text("Latest version: 1.0", &tags, 14.0, Color32::WHITE);
+            job.wrap.max_width = 170.0;
+            lines = ui.painter().layout_job(job).rows.iter().map(|row| row.text()).collect();
+        });
+        output.drop_without_applying_deltas();
+
+        let lines: Vec<String> = lines.iter().map(|line| line.replace('\u{a0}', " ")).collect();
+        assert!(lines.len() > 1, "the line should have wrapped: {lines:?}");
+        for tag in ["USER ADDED", "GAME ENGINE"] {
+            assert!(lines.iter().any(|line| line.contains(tag)), "{tag} was split: {lines:?}");
+        }
+    }
 
     /// Draw the bar headless in a 400-wide slot. Returns the filled
     /// rectangles painted (the track first, then what fills it) as

@@ -322,6 +322,14 @@ pub fn pick_modification_files() -> Option<Vec<std::path::PathBuf>> {
         .pick_files()
 }
 
+/// Open a native file picker for a game or World Builder executable.
+pub fn pick_executable() -> Option<std::path::PathBuf> {
+    rfd::FileDialog::new()
+        .add_filter(i18n::tr("ExesWindow"), &["exe", "EXE"])
+        .set_directory(config::game_dir())
+        .pick_file()
+}
+
 /// Open a native file picker for a 500x100 mod banner.
 pub fn pick_image_file() -> Option<std::path::PathBuf> {
     rfd::FileDialog::new()

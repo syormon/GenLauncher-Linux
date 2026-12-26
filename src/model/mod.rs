@@ -140,6 +140,11 @@ pub struct ModVersion {
     /// The user's answer for a version that ships its own game engine.
     #[serde(rename = "Engine", skip_serializing_if = "EngineChoice::is_ask")]
     pub engine: EngineChoice,
+    /// An executable the user picked from their own disk, which stays where it
+    /// is: absolute, or relative to the game folder. Empty for everything the
+    /// launcher keeps in a folder of its own.
+    #[serde(rename = "PickedExe", skip_serializing_if = "String::is_empty")]
+    pub picked_exe: String,
 }
 
 impl From<ReposVersion> for ModVersion {
@@ -200,6 +205,12 @@ impl ModVersion {
         config::game_path(self.folder_name())
     }
 
+    /// Where the executable the user picked is, if this is one.
+    pub fn picked_exe_path(&self) -> Option<std::path::PathBuf> {
+        // Joining an absolute path gives that path.
+        (!self.picked_exe.is_empty()).then(|| config::game_dir().join(&self.picked_exe))
+    }
+
     /// Merge another record of the same version into this one. Non-empty fields
     /// win only where this one is still empty — faithful to `UnionModifications`.
     pub fn union(&mut self, other: &ModVersion) {
@@ -209,6 +220,7 @@ impl ModVersion {
         if self.engine.is_ask() {
             self.engine = other.engine;
         }
+        fill(&mut self.picked_exe, &other.picked_exe);
 
         let a = &mut self.info;
         let b = &other.info;
@@ -577,6 +589,7 @@ Version: 1.87 Public Build 2.0
             installed: true,
             is_selected: true,
             engine,
+            ..Default::default()
         };
 
         // Undecided is the default and leaves no trace in the config.

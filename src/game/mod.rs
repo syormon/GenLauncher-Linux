@@ -1,4 +1,5 @@
 pub mod big;
+pub mod client_exe;
 pub mod custom_engine;
 pub mod engine_package;
 pub mod gentool;
