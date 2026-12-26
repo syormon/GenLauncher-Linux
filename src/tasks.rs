@@ -1088,8 +1088,9 @@ fn install_files(
         }
     }
 
-    if let Some(known) = known_engines {
-        report.engine = game::engine_package::mark(target, known)?;
+    match known_engines {
+        Some(known) => report.engine = game::engine_package::mark(target, known)?,
+        None => game::engine_package::discard_manifest(target)?,
     }
     Ok(report)
 }
@@ -1189,6 +1190,25 @@ mod startup_tests {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn an_addon_from_files_cannot_bring_an_engine_manifest() {
+        use game::engine_package::MANIFEST;
+
+        let dir = std::env::temp_dir().join(format!("gl-tasks-manifest-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let files = [dir.join(MANIFEST), dir.join("!Mod.big")];
+        for file in &files {
+            fs::write(file, b"BIGF").unwrap();
+        }
+
+        let addon = dir.join("GLM/My Mod/Addons/HUD/1.0");
+        install_files(&files, &addon, Game::ZeroHour, None, None, &|_, _| {}).unwrap();
+        assert!(!addon.join(MANIFEST).exists());
+        assert!(addon.join("!Mod.gib").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_picked_banner_becomes_the_artwork_not_a_mod_file() {

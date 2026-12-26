@@ -6,7 +6,7 @@
 
 use anyhow::{bail, Context, Result};
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Seek};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -152,20 +152,34 @@ fn zip_entry_path(name: &str) -> Option<PathBuf> {
     (!rel.as_os_str().is_empty()).then_some(rel)
 }
 
+/// The most memory a 7z may ask for its list of files, and for each dictionary.
+/// Few need more than 100 MB; the largest dictionary commonly offered takes 1.5 GB.
+const MAX_7Z_MEMORY_KB: usize = 2 * 1024 * 1024;
+
 fn extract_7z(archive: &Path, dest: &Path, progress: &dyn Fn(Option<f32>)) -> Result<()> {
+    use sevenz_rust2::{Archive, Password};
+
+    let mut file = fs::File::open(archive)?;
     // Without the total there is still an archive to unpack, just no figure.
-    let total = sevenz_rust2::Archive::open(archive)
+    let total = Archive::read_with_memory_limit(&mut file, &Password::empty(), MAX_7Z_MEMORY_KB)
         .map(|a| a.files.iter().map(|f| f.size()).sum::<u64>())
         .unwrap_or(0);
+    file.rewind()?;
     let mut done = 0u64;
 
-    sevenz_rust2::decompress_file_with_extract_fn(archive, dest, |entry, reader, path| {
+    // Without a limit it unpacks on every core, holding gigabytes in memory for
+    // a large mod.
+    let limits = sevenz_rust2::ExtractLimits::new().max_memory_kb(MAX_7Z_MEMORY_KB);
+    sevenz_rust2::decompress_with_extract_fn_and_limits(file, dest, limits, |entry, reader, path| {
+        // The permissions it was packed with stay behind: a read-only file
+        // could not be patched, and none has to be executable.
+        let entry = sevenz_rust2::ArchiveEntry { has_windows_attributes: false, ..entry.clone() };
         let mut counting = CountingReader {
             inner: reader,
             total: &mut done,
             on_total: |done| progress(fraction(done, total)),
         };
-        sevenz_rust2::default_entry_extract_fn(entry, &mut counting, path)
+        sevenz_rust2::default_entry_extract_fn(&entry, &mut counting, path)
     })
     .map_err(|e| anyhow::anyhow!("7z extraction failed: {e}"))
 }
@@ -623,6 +637,56 @@ mod tests {
         assert_eq!(zip_entry_path("C:\\Windows\\x.dll"), None);
         assert_eq!(zip_entry_path("a/"), Some(PathBuf::from("a")));
         assert_eq!(zip_entry_path("/"), None);
+    }
+
+    #[test]
+    fn a_7z_entry_never_unpacks_outside_the_folder() {
+        use sevenz_rust2::{ArchiveEntry, ArchiveWriter};
+
+        let dir = scratch("7z-escape");
+        let archive = dir.join("evil.7z");
+        // Entries are staged in a folder inside `out`, so two levels up is `dir`.
+        let climbed = dir.join("climbed.txt");
+        let absolute = dir.join("absolute.txt");
+
+        for name in ["../../climbed.txt", absolute.to_str().unwrap()] {
+            let mut writer = ArchiveWriter::create(&archive).unwrap();
+            writer.push_archive_entry(ArchiveEntry::new_file(name), Some(&b"no"[..])).unwrap();
+            writer.finish().unwrap();
+
+            let result = extract(&archive, &dir.join("out"), true);
+            assert!(!climbed.exists() && !absolute.exists(), "{name} was written outside the folder");
+            assert!(result.is_err(), "{name} was accepted");
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The launcher patches some of a mod's files, and none is a program for
+    /// this system, whatever permissions they were packed with.
+    #[cfg(unix)]
+    #[test]
+    fn files_from_a_7z_are_writable_and_not_executable() {
+        use sevenz_rust2::{ArchiveEntry, ArchiveWriter};
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = scratch("7z-modes");
+        let archive = dir.join("modes.7z");
+        let mut writer = ArchiveWriter::create(&archive).unwrap();
+        for (name, mode) in [("read-only.ini", 0o100444u32), ("run.sh", 0o100755)] {
+            let mut entry = ArchiveEntry::new_file(name);
+            entry.has_windows_attributes = true;
+            entry.windows_attributes = 0x8000 | (mode << 16);
+            writer.push_archive_entry(entry, Some(&b"x"[..])).unwrap();
+        }
+        writer.finish().unwrap();
+
+        let out = dir.join("out");
+        extract(&archive, &out, true).unwrap();
+        for name in ["read-only.ini", "run.sh"] {
+            let mode = fs::metadata(out.join(name)).unwrap().permissions().mode();
+            assert_eq!(mode & 0o311, 0o200, "{name} came out as {mode:o}");
+        }
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

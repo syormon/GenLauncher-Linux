@@ -43,6 +43,11 @@ pub fn create_mirrors_from_folder(
     if !target_rel.is_empty() {
         let target_dir = config::game_path(target_rel);
         if !target_dir.exists() {
+            // The game's own file of that name is set aside and needs it back.
+            if Path::new(&format!("{}{}", target_dir.display(), config::REPLACE_SUFFIX)).is_file() {
+                log::warn!("not linking folder {target_rel}: the game has a file of that name");
+                return;
+            }
             let _ = std::fs::create_dir_all(&target_dir);
         }
     }
@@ -72,11 +77,16 @@ pub fn create_mirrors_from_folder(
             continue;
         }
 
+        let is_big = big::is_big_archive(&source);
         let name = gfs::file_name_of(&source);
+        // A mod's own .big has been hidden under our suffix by now, and is
+        // linked in under its real name.
+        let real_name = gfs::without_suffix(&name, config::REPLACE_SUFFIX).filter(|_| is_big);
+        let name = real_name.unwrap_or(&name);
         let target_rel_file =
-            if target_rel.is_empty() { name } else { format!("{target_rel}/{name}") };
+            if target_rel.is_empty() { name.to_owned() } else { format!("{target_rel}/{name}") };
 
-        let result = if big::is_big_archive(&source) {
+        let result = if is_big {
             create_mirror_for_big(&source, &target_rel_file, create_links_on_empty_bigs)
         } else {
             create_mirror_for_non_big(&source, &config::game_path(&target_rel_file))
@@ -112,7 +122,12 @@ fn create_mirror_for_big(
             config::REPLACE_SUFFIX
         ));
 
-        if shadowed.exists() || gfs::is_symlink(&target_big) {
+        // A link in the place of the stash is a mod's file of that name, and a
+        // folder is a mod's too. Taken for the stash, either would cost the
+        // game its own archive.
+        remove_symlink_file(&shadowed);
+
+        if shadowed.is_file() || gfs::is_symlink(&target_big) {
             // We already have the pristine copy stashed, or this is our own link.
             let _ = gfs::remove_symlink(&target_big);
             let _ = std::fs::remove_file(&target_big);
@@ -132,21 +147,18 @@ fn create_mirror_for_big(
         return Ok(());
     }
 
-    // A source already carrying our replace suffix links back under its real name.
-    let link_at = if source.extension().and_then(|e| e.to_str())
-        == Some(config::REPLACE_SUFFIX.trim_start_matches('.'))
-    {
-        gfs::change_extension(&gfs::change_extension(&target, ""), "big")
-    } else {
-        target_big
-    };
-
-    let _ = std::fs::remove_file(&link_at);
-    gfs::symlink_file(source, &link_at)
+    // Only a dead link can still be here: `exists` does not see one.
+    let _ = std::fs::remove_file(&target_big);
+    gfs::symlink_file(source, &target_big)
 }
 
 /// Link a plain file, stashing whatever was already there.
 pub fn create_mirror_for_non_big(source: &Path, target: &Path) -> std::io::Result<()> {
+    // Set aside, a folder of the game would never come back. This fails for
+    // one, and only takes away an empty folder that a mod left behind.
+    if target.is_dir() && !gfs::is_symlink(target) {
+        std::fs::remove_dir(target)?;
+    }
     if target.exists() || gfs::is_symlink(target) {
         let shadowed =
             PathBuf::from(format!("{}{}", target.display(), config::REPLACE_SUFFIX));

@@ -70,9 +70,15 @@ pub struct LaunchProfile {
     pub env: Vec<(String, String)>,
 }
 
-/// Is `version_folder` an engine package? Cheap: it only looks for the manifest.
-pub fn is_package(version_folder: &Path) -> bool {
-    version_folder.join(MANIFEST).is_file()
+/// Delete a manifest that came with a mod. It says which program to start and
+/// how, so only one written by [`mark`] is to be trusted.
+pub fn discard_manifest(version_folder: &Path) -> Result<()> {
+    match std::fs::remove_file(version_folder.join(MANIFEST)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            Err(e).with_context(|| format!("cannot delete {MANIFEST} in {}", version_folder.display()))
+        }
+        _ => Ok(()),
+    }
 }
 
 impl EnginePackage {
@@ -87,6 +93,13 @@ impl EnginePackage {
         let package: Self = serde_json::from_str(&text)
             .inspect_err(|e| log::warn!("unreadable {} in {}: {e}", MANIFEST, version_folder.display()))
             .ok()?;
+        // As `mark` writes it: an .exe in this folder. Anything else would be
+        // started outside Proton, or is not the package's.
+        let executable = Path::new(&package.executable);
+        if !gfs::stays_inside(&package.executable) || gfs::extension_of(executable) != "exe" {
+            log::warn!("ignoring {MANIFEST} in {}: it starts {executable:?}", version_folder.display());
+            return None;
+        }
         (!package.profiles.is_empty()).then_some(package)
     }
 
@@ -145,8 +158,7 @@ fn collect_executables(top: &Path, dir: &Path, depth: usize, found: &mut Vec<(us
 /// in [`MANIFEST`], and drop the scripts, which the launcher stands in for.
 /// Otherwise make sure no manifest is left from an earlier install.
 pub fn mark(version_folder: &Path, known_engines: &[PathBuf]) -> Result<Option<EnginePackage>> {
-    let manifest = version_folder.join(MANIFEST);
-    let _ = std::fs::remove_file(&manifest);
+    discard_manifest(version_folder)?;
 
     let engines = find_engines(version_folder, known_engines);
     if engines.is_empty() {
@@ -435,6 +447,27 @@ mod tests {
         let package = mark(&dir, &[]).unwrap().expect("a package");
         assert_eq!(package.executable, "engine.exe");
         assert_eq!(package.profile(), &LaunchProfile { name: "Default".into(), ..Default::default() });
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_manifest_that_starts_a_program_elsewhere_is_ignored() {
+        let dir = scratch("elsewhere");
+        let read = |executable: &str| {
+            let package = EnginePackage {
+                executable: executable.into(),
+                profiles: vec![LaunchProfile { name: "Default".into(), ..Default::default() }],
+                selected: 0,
+                has_game_data: false,
+            };
+            package.write(&dir).unwrap();
+            EnginePackage::read(&dir)
+        };
+        for executable in ["/usr/bin/sh", "/tmp/engine.exe", "../../engine.exe", "C:\\engine.exe", "run.sh", "x64/run"] {
+            assert_eq!(read(executable), None, "{executable} was accepted");
+        }
+        assert!(read("x64/generalszh64.exe").is_some());
+        assert!(read("Engine.EXE").is_some());
         let _ = fs::remove_dir_all(&dir);
     }
 

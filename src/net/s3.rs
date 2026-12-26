@@ -41,7 +41,9 @@ pub async fn list_mod_files(version: &ReposVersion) -> Result<Vec<RemoteFileInfo
     let mut last_error = None;
     for endpoint in endpoint_candidates(&version.s3_host_link) {
         match list_from_endpoint(version, &endpoint).await {
-            Ok(files) => return Ok(files),
+            // Checked here, not in the attempt, so that a refused listing is
+            // reported as such instead of being retried over https.
+            Ok(files) => return refuse_escaping_names(files),
             Err(e) => {
                 log::warn!("S3 listing via {endpoint} failed: {e:#}");
                 last_error = Some(e);
@@ -50,6 +52,15 @@ pub async fn list_mod_files(version: &ReposVersion) -> Result<Vec<RemoteFileInfo
     }
 
     Err(last_error.unwrap_or_else(|| anyhow::anyhow!("no usable S3 endpoint")))
+}
+
+/// File names become paths in the mod's folder, so a listing with one that
+/// would lead out of it is not to be trusted with anything.
+fn refuse_escaping_names(files: Vec<RemoteFileInfo>) -> Result<Vec<RemoteFileInfo>> {
+    if let Some(file) = files.iter().find(|f| !crate::util::fs::stays_inside(&f.file_name)) {
+        bail!("the modification's storage lists a file outside its folder: {:?}", file.file_name);
+    }
+    Ok(files)
 }
 
 async fn list_from_endpoint(
@@ -299,6 +310,54 @@ mod tests {
         let page = parse_list_response(xml, "").unwrap();
         assert!(page.is_truncated);
         assert_eq!(page.next_continuation_token.as_deref(), Some("abc123"));
+    }
+
+    /// Lists a mod stored in the folder `mod` of a local server that names
+    /// `key` as its only file. The server is given as `host:port`, as in the
+    /// manifests, so https is there to fall back to.
+    async fn list_a_mod_holding(key: &str) -> Result<Vec<RemoteFileInfo>> {
+        let body = format!(
+            "<ListBucketResult><IsTruncated>false</IsTruncated>\
+             <Contents><Key>{key}</Key><ETag>\"abc\"</ETag><Size>10</Size></Contents>\
+             <EncodingType>url</EncodingType></ListBucketResult>"
+        );
+
+        list_mod_files(&ReposVersion {
+            s3_host_link: crate::net::serve(body),
+            s3_bucket_name: "bucket".into(),
+            s3_folder_name: "mod".into(),
+            ..Default::default()
+        })
+        .await
+    }
+
+    #[tokio::test]
+    async fn a_listing_that_names_a_file_outside_the_mods_folder_is_refused() {
+        for (key, name) in [
+            ("mod/../../escape.txt", "../../escape.txt"),
+            ("mod/Data/../../escape.txt", "Data/../../escape.txt"),
+            ("mod/%2E%2E/escape.txt", "../escape.txt"),
+            ("mod/..%5Cescape.txt", "..\\escape.txt"),
+            // Absolute once the prefix is gone, and without the prefix at all.
+            ("mod//etc/escape.txt", "/etc/escape.txt"),
+            ("/etc/escape.txt", "/etc/escape.txt"),
+            ("mod/C:/escape.txt", "C:/escape.txt"),
+        ] {
+            let error = match list_a_mod_holding(key).await {
+                Ok(files) => panic!("{key} was accepted as {:?}", files[0].file_name),
+                Err(error) => format!("{error:#}"),
+            };
+            // The reason itself, not a failed attempt over https after it.
+            assert!(error.contains(&format!("{name:?}")), "{key}: {error}");
+        }
+    }
+
+    #[tokio::test]
+    async fn dots_that_lead_nowhere_are_ordinary_names() {
+        for name in ["Data/INI/GameData.ini", "..notes.txt", "Art/v1..2.big", "!Mod....big"] {
+            let files = list_a_mod_holding(&format!("mod/{name}")).await.unwrap();
+            assert_eq!(files[0].file_name, name);
+        }
     }
 
     #[test]

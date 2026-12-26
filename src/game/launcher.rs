@@ -89,7 +89,7 @@ pub fn prepare_game_files(
         // A game engine package is its executables and libraries, so they
         // are linked in as well; a mod's never are.
         let links_for_mod =
-            version.kind() != ModificationType::Executable && !engine_package::is_package(&folder);
+            version.kind() != ModificationType::Executable && !is_engine_package(version, &folder);
         symlinks::create_mirrors_from_folder(&folder, "", create_links_on_empty_bigs, links_for_mod);
     }
 
@@ -103,6 +103,12 @@ pub fn prepare_game_files(
     }
 }
 
+/// Only what is selected as a mod can be an engine package, and only with a
+/// manifest that can be used.
+fn is_engine_package(version: &ModVersion, folder: &Path) -> bool {
+    version.kind() == ModificationType::Mod && engine_package::EnginePackage::read(folder).is_some()
+}
+
 /// With no mod selected, the stock scripts must come back out of the `.GLR` stash.
 fn restore_stock_scripts() {
     for prefix in ["Data/Scripts", &format!("{}/Data/Scripts", config::STEAM_FOLDER_NAME)] {
@@ -114,23 +120,27 @@ fn restore_stock_scripts() {
 }
 
 fn remove_replace_suffixes(file: &Path) {
-    let text = file.to_string_lossy();
-    if text.contains(config::REPLACE_SUFFIX) {
-        remove_file_suffix(file, config::REPLACE_SUFFIX);
-    } else if text.contains(config::ORIGINAL_FILE_SUFFIX) {
-        remove_file_suffix(file, config::ORIGINAL_FILE_SUFFIX);
-    }
+    remove_file_suffix(file, config::REPLACE_SUFFIX);
+    remove_file_suffix(file, config::ORIGINAL_FILE_SUFFIX);
 }
 
 /// Rename `file` back by stripping `suffix`, replacing whatever is in the way.
+///
+/// Only the end of the file's own name counts. Mods can hold any name, and
+/// one like `...GLR` would turn into `..` and lead out of the game folder.
 fn remove_file_suffix(file: &Path, suffix: &str) {
-    if !file.exists() {
+    let name = gfs::file_name_of(file);
+    let Some(original) = gfs::without_suffix(&name, suffix) else { return };
+    // Never stashed, so this one came with a mod and is not to be trusted.
+    // Windows would drop dots and spaces at the end.
+    if original.trim_end_matches(['.', ' ']).eq_ignore_ascii_case(engine_package::MANIFEST) {
         return;
     }
-    let restored = PathBuf::from(file.to_string_lossy().replace(suffix, ""));
-    if restored == file {
+    // Not a folder: only a mod has one of that name.
+    if !file.is_file() {
         return;
     }
+    let restored = file.with_file_name(original);
 
     if restored.exists() || gfs::is_symlink(&restored) {
         let _ = gfs::remove_symlink(&restored);
@@ -176,7 +186,7 @@ fn rename_custom_file(file: &Path) {
 /// Move `file` aside under the `.GLR` suffix, or drop it if a stash exists.
 fn shadow_file(file: &Path) {
     let shadowed = PathBuf::from(format!("{}{}", file.display(), config::REPLACE_SUFFIX));
-    if shadowed.exists() {
+    if shadowed.is_file() {
         let _ = std::fs::remove_file(file);
     } else if let Err(e) = gfs::move_file(file, &shadowed) {
         log::debug!("could not shadow {}: {e}", file.display());
@@ -437,6 +447,93 @@ mod tests {
         assert!(mod_files_are_correct(&files));
     }
 
+    #[test]
+    fn restoring_a_stashed_file_never_moves_it_to_another_folder() {
+        use std::fs;
+
+        let dir = std::env::temp_dir().join(format!("gl-restore-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let write = |rel: &str| {
+            let path = dir.join(rel);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, rel).unwrap();
+            path
+        };
+
+        // What the launcher stashes comes back under its own name, also over
+        // a file that took its place.
+        for suffix in [config::REPLACE_SUFFIX, config::ORIGINAL_FILE_SUFFIX] {
+            write("game/a.big");
+            let stashed = write(&format!("game/a.big{suffix}"));
+            remove_replace_suffixes(&stashed);
+            assert!(!stashed.exists());
+            assert_eq!(fs::read_to_string(dir.join("game/a.big")).unwrap(), format!("game/a.big{suffix}"));
+        }
+
+        // Stashed again while already stashed, it still comes back at once.
+        let stashed = write("game/twice.ini.GLR.GLR");
+        remove_replace_suffixes(&stashed);
+        assert!(dir.join("game/twice.ini").exists());
+
+        // The launcher never stashes an engine manifest, so this one is a
+        // mod's, hidden from the check when it was installed.
+        for suffix in [".GLR", ".GOF", ".GLR.GLR", ".GLR.GOF", ".GOF.GLR"] {
+            write(&format!("game/GLM/Mod/1.0/{}{suffix}", engine_package::MANIFEST));
+            for _ in 0..3 {
+                gfs::visit_files(&dir.join("game/GLM"), &mut |file| remove_replace_suffixes(file));
+            }
+            let manifest = dir.join("game/GLM/Mod/1.0").join(engine_package::MANIFEST);
+            assert!(!manifest.exists(), "{suffix} brought it back");
+            fs::remove_dir_all(dir.join("game/GLM")).unwrap();
+        }
+        // Windows drops dots and spaces at the end, and it would be back too.
+        for end in [".", " ", ". ."] {
+            let hidden = write(&format!("game/GLM/{}{end}.GLR", engine_package::MANIFEST));
+            remove_replace_suffixes(&hidden);
+            assert!(hidden.exists(), "{end:?} brought it back");
+        }
+        fs::remove_dir_all(dir.join("game/GLM")).unwrap();
+
+        // Off Windows a loose file can have these in its name.
+        #[cfg(unix)]
+        for name in ["a:b.ini", "Data\\INI\\loose.ini"] {
+            let stashed = write(&format!("game/{name}{}", config::REPLACE_SUFFIX));
+            remove_replace_suffixes(&stashed);
+            assert!(dir.join("game").join(name).exists(), "{name} was not restored");
+        }
+
+        // A mod can hold any name. `...GLR` without the suffix is `..`.
+        let victim = write("victim.txt");
+        for name in [
+            "...GLR/...GLR/victim.txt",
+            "...GOF/...GOF/victim.txt",
+            "...GLR/...GLR/victim.txt.GLR",
+            "My.GLR Mod/victim.txt",
+            "...GLR",
+            ".GLR",
+        ] {
+            let file = write(&format!("game/GLM/{name}"));
+            let folder = file.parent().unwrap().to_path_buf();
+            remove_replace_suffixes(&file);
+            assert_eq!(fs::read_to_string(&victim).unwrap(), "victim.txt", "{name} replaced a file outside");
+            assert_eq!(gfs::list_files(&folder).len(), 1, "{name} left its folder");
+            fs::remove_dir_all(dir.join("game/GLM")).unwrap();
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Every file in the game folder `game`, but for the mods, with its contents.
+    #[cfg(unix)]
+    fn files_of_the_game(game: &Path) -> std::collections::BTreeMap<PathBuf, String> {
+        let mut files = std::collections::BTreeMap::new();
+        gfs::visit_files(game, &mut |file| {
+            if !file.starts_with(game.join(config::MODS_FOLDER)) {
+                files.insert(file.to_path_buf(), std::fs::read_to_string(file).unwrap_or_default());
+            }
+        });
+        files
+    }
+
     /// A whole launch under a stand-in Proton in a stand-in Steam library:
     /// link a mod whose folders are cased differently from the game's, start
     /// the game, wait out the `game.dat` the retail stub leaves behind, then
@@ -472,11 +569,24 @@ mod tests {
             fs::write(game.join(name), "").unwrap();
         }
         fs::write(game.join("WindowZH.big"), "BIGF").unwrap();
+        fs::write(game.join("INIZH.big"), "BIGF").unwrap();
 
         let mod_dir = game.join("GLM/Test Mod/1.0");
         fs::create_dir_all(mod_dir.join("data/ini")).unwrap();
         fs::write(mod_dir.join("data/ini/testmod.ini"), "; test").unwrap();
         fs::write(mod_dir.join("!TestMod.gib"), "BIGF and some more bytes").unwrap();
+        // The launcher hides a .big that is not the game's under `.GLR` first.
+        fs::write(mod_dir.join("!Plain.big"), "BIGF of the mod").unwrap();
+        // Names that carry the suffix already, as in a packed game folder.
+        for name in ["WindowZH.big.GLR", "..GLR"] {
+            fs::write(mod_dir.join(name), "BIGF of the mod").unwrap();
+        }
+        // No archive itself, but in the place of the stash for the game's own.
+        fs::write(mod_dir.join("INIZH.big.GLR"), "x").unwrap();
+        // An engine manifest that is no such thing does not get the mod's
+        // libraries linked in.
+        fs::write(mod_dir.join(engine_package::MANIFEST), "{}").unwrap();
+        fs::write(mod_dir.join("binkw32.dll"), "of the mod").unwrap();
 
         // Logs what it was given, then acts like the retail generals.exe stub:
         // leaves game.dat running and exits at once.
@@ -508,14 +618,25 @@ mod tests {
             installed: true,
             ..Default::default()
         };
+        // A patch goes in after the mod, so after its `INIZH.big.GLR`.
+        let mut patch = version.clone();
+        patch.info.name = "Test Patch".into();
+        patch.info.dependence_name = "Test Mod".into();
+        patch.info.modification_type = ModificationType::Patch;
+        fs::create_dir_all(patch.folder_path()).unwrap();
+        fs::write(patch.folder_path().join("INIZH.gib"), "BIGF of the patch").unwrap();
         let session = crate::tasks::session_info(Game::ZeroHour, false);
 
-        prepare_game_files(std::slice::from_ref(&version), &session, 0, true, false, false);
+        prepare_game_files(&[version.clone(), patch.clone()], &session, 0, true, false, false);
+        assert_eq!(fs::read_to_string(game.join("INIZH.big")).unwrap(), "BIGF of the patch");
+        assert!(!gfs::is_symlink(&game.join("BINKW32.DLL")));
 
         // The mod's `data/ini` went into the game's `Data/INI`, not beside it.
         assert!(gfs::is_symlink(&game.join("Data/INI/testmod.ini")));
         assert!(!game.join("data").exists(), "a second, lower-case data folder was created");
         assert!(gfs::is_symlink(&game.join("!TestMod.big")));
+        assert!(gfs::is_symlink(&game.join("!Plain.big")));
+        assert!(gfs::is_symlink(&game.join("WindowZH.big")));
 
         let settings = ProtonSettings {
             proton: fake_proton.display().to_string(),
@@ -552,11 +673,48 @@ mod tests {
         restore_game_folder();
         assert!(!game.join("Data/INI/testmod.ini").exists());
         assert!(!game.join("!TestMod.big").exists());
+        // The game's own archive is back, and nothing was left beside the game.
+        assert_eq!(fs::read_to_string(game.join("WindowZH.big")).unwrap(), "BIGF");
+        assert_eq!(fs::read_to_string(game.join("INIZH.big")).unwrap(), "BIGF");
+        assert_eq!(gfs::list_files(game.parent().unwrap()), Vec::<PathBuf>::new());
+        assert!(!gfs::is_symlink(&game.with_file_name("Zero Hour.big")));
 
         assert_eq!(
             config::user_data_dir(Game::ZeroHour),
             docs.join("Command and Conquer Generals Zero Hour Data")
         );
+
+        // Files and folders of a mod in the place of the game's own, or of
+        // where those are kept meanwhile, cost the game nothing.
+        for stock in ["MapsZH.big", "Data/Scripts/SkirmishScripts.scb", "Data/Scripts/Scripts.ini", "Maps/a.map"] {
+            fs::create_dir_all(game.join(stock).parent().unwrap()).unwrap();
+            fs::write(game.join(stock), format!("BIGF {stock}")).unwrap();
+        }
+        let hostile = [
+            "MapsZH.big.GLR/x.txt",
+            "Data/Scripts/SkirmishScripts.scb.GLR/x.txt",
+            "Data/Scripts/Scripts.ini/x.txt",
+            "Maps",
+        ];
+        for name in hostile {
+            fs::create_dir_all(mod_dir.join(name).parent().unwrap()).unwrap();
+            fs::write(mod_dir.join(name), "of the mod").unwrap();
+        }
+        fs::write(patch.folder_path().join("MapsZH.gib"), "BIGF of the patch").unwrap();
+        let before = files_of_the_game(&game);
+        for has_selected_mod in [true, false, true, false] {
+            prepare_game_files(&[version.clone(), patch.clone()], &session, 0, has_selected_mod, false, false);
+            restore_game_folder();
+            assert_eq!(files_of_the_game(&game), before);
+        }
+
+        // An empty folder, as a mod leaves behind, is in nobody's way.
+        fs::create_dir_all(game.join("Data/INI/Left.ini")).unwrap();
+        fs::write(mod_dir.join("data/ini/Left.ini"), "; test").unwrap();
+        prepare_game_files(std::slice::from_ref(&version), &session, 0, true, false, false);
+        assert!(gfs::is_symlink(&game.join("Data/INI/Left.ini")));
+        restore_game_folder();
+        assert_eq!(files_of_the_game(&game), before);
 
         let _ = fs::remove_dir_all(&root);
     }

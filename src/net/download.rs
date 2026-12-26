@@ -147,12 +147,12 @@ fn staging_folder(version: &ModVersion) -> Result<PathBuf> {
 }
 
 /// Swap the finished staging folder into the version's real folder.
-fn commit_staging(staging: &Path, version: &ModVersion) -> Result<()> {
-    let final_path = version.folder_path();
+fn commit_staging(staging: &Path, final_path: &Path) -> Result<()> {
+    crate::game::engine_package::discard_manifest(staging)?;
     if final_path.exists() {
-        std::fs::remove_dir_all(&final_path)?;
+        std::fs::remove_dir_all(final_path)?;
     }
-    gfs::move_dir(staging, &final_path)?;
+    gfs::move_dir(staging, final_path)?;
     Ok(())
 }
 
@@ -267,8 +267,8 @@ async fn http_single_file_once(
     })
     .await??;
 
-    let version_for_task = version.clone();
-    tokio::task::spawn_blocking(move || commit_staging(&staging, &version_for_task)).await??;
+    let final_path = version.folder_path();
+    tokio::task::spawn_blocking(move || commit_staging(&staging, &final_path)).await??;
 
     Ok(DownloadResult::default())
 }
@@ -414,8 +414,8 @@ async fn s3_multi_file_once(
 
     progress.emit(None, true);
 
-    let version_for_task = version.clone();
-    tokio::task::spawn_blocking(move || commit_staging(&staging, &version_for_task)).await??;
+    let final_path = version.folder_path();
+    tokio::task::spawn_blocking(move || commit_staging(&staging, &final_path)).await??;
 
     Ok(DownloadResult::default())
 }
@@ -781,6 +781,25 @@ pub async fn simple_file(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The launcher starts what an engine package's manifest says, so only one
+    /// it wrote itself will do.
+    #[test]
+    fn a_download_cannot_bring_an_engine_manifest() {
+        use crate::game::engine_package::MANIFEST;
+
+        let dir = std::env::temp_dir().join(format!("gl-commit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (staging, installed) = (dir.join("1.0.GLTC"), dir.join("1.0"));
+        std::fs::create_dir_all(&staging).unwrap();
+        std::fs::write(staging.join(MANIFEST), "{}").unwrap();
+        std::fs::write(staging.join("Mod.gib"), "BIGF").unwrap();
+
+        commit_staging(&staging, &installed).unwrap();
+        assert!(!installed.join(MANIFEST).exists());
+        assert!(installed.join("Mod.gib").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn reads_the_filename_out_of_content_disposition() {
