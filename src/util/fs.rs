@@ -232,9 +232,9 @@ pub fn resolve_case_insensitive(root: &Path, rel: &Path) -> PathBuf {
         };
 
         // An exact hit is the common case and needs no directory scan. Windows
-        // reports one for any casing, so there the scan below always decides.
+        // and macOS report one for any casing, so there the scan below decides.
         let exact = resolved.join(want);
-        if cfg!(unix) && fs::symlink_metadata(&exact).is_ok() {
+        if cfg!(all(unix, not(target_os = "macos"))) && fs::symlink_metadata(&exact).is_ok() {
             resolved = exact;
             continue;
         }
