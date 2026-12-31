@@ -30,6 +30,26 @@ The launcher is a native Linux program; it can force the game to run through Pro
 
 A Steam installation in its Steam library keeps Steam's own prefix, so saves and `Options.ini` are shared with Steam's launch, whichever Proton runs it. Anything else gets the launcher's own prefix. GE-Proton, the runtime and that prefix live in `~/.local/share/genlauncher/` (`runtime/`, `prefix/`), shared by every game folder.
 
+## Files only (command line, also on macOS)
+
+`genlauncher install` downloads a mod into a folder and does nothing else. It needs no game folder, links nothing and starts nothing, so it also works where the game itself does not run.
+
+```bash
+genlauncher list zerohour                 # every mod with its patches and add-ons
+genlauncher list generals enhanced        # only those with "enhanced" in the name
+genlauncher install zerohour "c&c shockwave" --to ~/mods/shockwave
+genlauncher install zerohour contra --to ~/mods/contra --patch "english language" --addon "hd cameos"
+```
+
+* The files get the names the game loads: archives end in `.big`, and all names are in lower case. A mod's `.exe` and `.dll` files are left out. Where a patch or an add-on has the same file as the mod, its file is used.
+* `--dry-run` only shows what would be downloaded.
+* Running the same command again updates or repairs the files. A stopped download continues where it was.
+* Installing another mod into the same folder removes the files of the last one. Files that the command did not install are never deleted, and only replaced with `--replace`. What it installed is recorded in `.genlauncher.json` in that folder.
+* The game itself is not included.
+* On Windows, the released `.exe` has no console, so its output only shows when it is sent to a file: `genlauncher list generals > mods.txt`.
+
+There is no release for macOS. Build it with `cargo build --release`.
+
 ## Differences from the original
 
 * lock file rather than a mutex, so it works the same on Windows/Linux.

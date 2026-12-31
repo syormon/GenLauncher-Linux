@@ -7,8 +7,10 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod app;
+mod cli;
 mod config;
 mod desktop_entry;
+mod folder;
 mod game;
 mod i18n;
 mod model;
@@ -22,6 +24,11 @@ use app::{GenLauncherApp, Phase};
 use config::Game;
 
 fn main() -> eframe::Result<()> {
+    let args: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
+    if cli::is_command(&args) {
+        std::process::exit(cli::run(&args));
+    }
+
     env_logger::Builder::from_env(
         env_logger::Env::default().default_filter_or("genlauncher=info,warn"),
     )
