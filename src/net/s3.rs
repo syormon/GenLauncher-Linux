@@ -212,7 +212,9 @@ fn parse_list_response(xml: &str, prefix: &str) -> Result<ListPage> {
     // only be decoded once the whole document has been read.
     for object in &mut objects {
         if keys_are_encoded {
-            object.file_name = crate::util::percent_decode(&object.file_name);
+            // As in a form, a space is `+` and a real plus sign is `%2B`.
+            let key = object.file_name.replace('+', " ");
+            object.file_name = crate::util::percent_decode(&key);
         }
         object.file_name = strip(&object.file_name);
     }
@@ -273,6 +275,20 @@ mod tests {
 </ListBucketResult>"#;
         let page = parse_list_response(xml, "ofs-individual-files").unwrap();
         assert_eq!(page.objects[0].file_name, "!!OFS_ALPHA_Window_16_9.big");
+    }
+
+    #[test]
+    fn decodes_spaces_and_plus_signs_in_encoded_keys() {
+        let xml = r#"<ListBucketResult>
+  <Contents>
+    <Key>my+mod/%7BREAD+ME%7D+a%2Bb.txt</Key>
+    <ETag>"abc"</ETag>
+    <Size>10</Size>
+  </Contents>
+  <EncodingType>url</EncodingType>
+</ListBucketResult>"#;
+        let page = parse_list_response(xml, "my mod").unwrap();
+        assert_eq!(page.objects[0].file_name, "{READ ME} a+b.txt");
     }
 
     #[test]
