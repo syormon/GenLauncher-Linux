@@ -26,7 +26,7 @@ pub fn md5_file(path: &Path) -> std::io::Result<String> {
 /// Decode `%XX` escapes. Used for S3 keys, which come back percent-encoded,
 /// and for `filename*=` in a Content-Disposition header.
 ///
-/// `+` is left alone: S3 encodes a space as `%20`, not `+`.
+/// `+` is left alone: only S3 keys use it for a space, and `net::s3` handles that.
 pub fn percent_decode(s: &str) -> String {
     let bytes = s.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
